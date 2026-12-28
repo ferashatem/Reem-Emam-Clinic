@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import { useAuth } from '../../context/AuthContext'
 import { useInternalScreen } from '../../context/LangContext'
 import { signOut } from '../../services/auth'
+import { useLiveReservations } from '../../hooks/useLiveReservations'
 import { useConfirm } from '../ui/ConfirmDialog'
 import Modal from '../ui/Modal'
 import { GUIDE_URL, helpFor } from './help'
@@ -66,6 +67,17 @@ export default function AppShell({ roleLabel, links }: Props) {
     setOpenGroups(next)
     try { localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(next)) } catch { /* only a preference */ }
   }
+
+  /** Website requests nobody answered yet — shown from every screen, so none waits unseen. */
+  const requests = useLiveReservations({ status: 'pending' }).data?.length ?? 0
+  const badge = (link: NavItem) => requests > 0 && link.to.endsWith('/reservations') && (
+    <span
+      className="min-w-5 h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-bold inline-flex items-center justify-center"
+      aria-label={`${requests} طلب جديد مستني تأكيد`}
+    >
+      {requests}
+    </span>
+  )
 
   const online = useSyncExternalStore(watchConnection, () => navigator.onLine)
 
@@ -133,6 +145,7 @@ export default function AppShell({ roleLabel, links }: Props) {
         >
           <span aria-hidden>{link.icon}</span>
           <span>{link.label}</span>
+          {badge(link) && <span className="ms-auto flex">{badge(link)}</span>}
         </NavLink>}
         </Fragment>
         )
@@ -245,13 +258,14 @@ export default function AppShell({ roleLabel, links }: Props) {
                 key={link.to}
                 to={link.to}
                 className={({ isActive }) =>
-                  `flex-1 flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors ${
+                  `relative flex-1 flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors ${
                     isActive ? 'text-[#8B3A52]' : 'text-gray-400'
                   }`
                 }
               >
                 <span className="text-lg" aria-hidden>{link.icon}</span>
                 <span className="truncate max-w-full px-1">{link.label}</span>
+                {badge(link) && <span className="absolute top-1 start-1/2 ms-1.5 flex">{badge(link)}</span>}
               </NavLink>
             ))}
           </nav>

@@ -6,7 +6,7 @@ import { getReservations, getServices, invalidateServices } from './firestore'
 import { branchOf } from '../utils/branches'
 import { formatMoney, todayISO, toNumber } from '../utils/formatters'
 import { sessionsLeft, isExpired } from '../utils/packages'
-import { SLOT_MINUTES } from '../utils/slots'
+import { MAX_SESSION_MINUTES, SLOT_MINUTES } from '../utils/slots'
 import { isLive } from '../utils/status'
 import { parseAmount, parseNumber } from '../utils/validators'
 import type { Branch, ClientPackage, PackageTemplate, Service } from '../types'
@@ -45,7 +45,7 @@ export async function saveService(id: string | null, input: ServiceInput, actorI
     // 0 on a type means "take the service's own length".
     ? (parentId ? 0 : SLOT_MINUTES)
     : must(parseNumber(input.duration_minutes, {
-      label: 'مدة الجلسة', min: MIN_SESSION_MINUTES, max: SLOT_MINUTES, integer: true,
+      label: 'مدة الجلسة', min: MIN_SESSION_MINUTES, max: MAX_SESSION_MINUTES, integer: true,
     }))
   const price = String(input.price ?? '').trim() === '' ? null : must(parseAmount(input.price, 'السعر'))
 

@@ -4,7 +4,7 @@ import { requestBooking } from '../services/booking'
 import { getPublicSettings } from '../services/settings'
 import { getSlotUsage } from '../services/availability'
 import { formatTime, todayISO } from '../utils/formatters'
-import { CLINIC_SLOTS, fitsInSlot, isSlotPast, slotOf } from '../utils/slots'
+import { CLINIC_SLOTS, fitsAt, isSlotPast, slotOf } from '../utils/slots'
 import { messageFor } from '../hooks/useLoader'
 import { sessionMinutes } from '../utils/services'
 import { BRANCH_INFO, branchOf } from '../utils/branches'
@@ -92,7 +92,7 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
       return {
         slot,
         used,
-        taken: !fitsInSlot(used, minutes),
+        taken: !fitsAt(s => usage[s], slot, minutes),
         past: isSlotPast(form.date, slot),
       }
     }),
@@ -177,7 +177,7 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
   /** Someone may have claimed the rest of this hour while she filled the form. */
   async function hourGone(): Promise<boolean> {
     const fresh = await getSlotUsage(form.date, branch).catch(() => null)
-    if (!fresh || fitsInSlot(fresh[slotOf(time)] ?? 0, minutes)) return false
+    if (!fresh || fitsAt(s => fresh[s], slotOf(time), minutes)) return false
     setUsage(fresh)
     setForm(f => ({ ...f, time: '' }))
     setErrors({ time: 'المعاد ده اتحجز للتو — اختاري معاد تاني' })

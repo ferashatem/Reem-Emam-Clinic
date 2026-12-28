@@ -5,7 +5,7 @@ import { getActiveServices } from '../services/firestore'
 import { requestBooking } from '../services/booking'
 import { getSlotUsage } from '../services/availability'
 import { todayISO } from '../utils/formatters'
-import { CLINIC_SLOTS, fitsInSlot, isSlotPast, slotOf } from '../utils/slots'
+import { CLINIC_SLOTS, fitsAt, isSlotPast, slotOf } from '../utils/slots'
 import { branchOf } from '../utils/branches'
 import { useLang } from '../context/LangContext'
 import { groupServices, optionsOf, sessionMinutes } from '../utils/services'
@@ -145,7 +145,7 @@ export default function Booking() {
       return {
         slot,
         used,
-        taken: !fitsInSlot(used, minutes),
+        taken: !fitsAt(s => usage[s], slot, minutes),
         past: isSlotPast(date, slot),
       }
     }),
@@ -224,7 +224,7 @@ export default function Booking() {
   /** Someone may have claimed the rest of this hour since the page loaded. */
   async function hourGone(): Promise<boolean> {
     const fresh = await getSlotUsage(date, branch).catch(() => null)
-    if (!fresh || fitsInSlot(fresh[slotOf(time)] ?? 0, minutes)) return false
+    if (!fresh || fitsAt(s => fresh[s], slotOf(time), minutes)) return false
     setUsage(fresh)
     setTime('')
     setErrors({ time: 'timeTakenErr' })

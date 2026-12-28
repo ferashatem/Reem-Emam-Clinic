@@ -1,5 +1,5 @@
 import { toNumber } from './formatters'
-import { SLOT_MINUTES } from './slots'
+import { MAX_SESSION_MINUTES, SLOT_MINUTES } from './slots'
 import type { Service } from '../types'
 
 /**
@@ -58,10 +58,10 @@ export function sessionMinutes(
 ): number {
   if (!service) return SLOT_MINUTES
   const own = toNumber(service.duration_minutes)
-  if (own > 0) return Math.min(own, SLOT_MINUTES)
+  if (own > 0) return Math.min(own, MAX_SESSION_MINUTES)
   const parent = service.parent_id ? all.find(s => s.id === service.parent_id) : null
   const inherited = toNumber(parent?.duration_minutes)
-  return inherited > 0 ? Math.min(inherited, SLOT_MINUTES) : SLOT_MINUTES
+  return inherited > 0 ? Math.min(inherited, MAX_SESSION_MINUTES) : SLOT_MINUTES
 }
 
 /**

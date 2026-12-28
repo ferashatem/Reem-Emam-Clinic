@@ -2,6 +2,7 @@ import { formatMoney, todayISO } from './formatters'
 import { packageDue } from './analytics'
 import { deviceAlerts, expiryState, isLowStock } from './ops'
 import { dueOf } from './pricing'
+import { hoursHeld, minutesOf, slotOf } from './slots'
 import { isLive } from './status'
 import { BRANCHES, asBranch, branchOfReservation, branchShort } from './branches'
 import { roundMoney } from './validators'
@@ -16,6 +17,8 @@ export interface AttentionSources {
   followUps?: FollowUp[] | null
   devices?: Device[] | null
   stock?: InventoryItem[] | null
+  /** Old «كلميني» messages nobody dealt with. The site no longer sends any, so the page is off the menu. */
+  contacts?: { handled_at: unknown }[] | null
 }
 
 export interface AttentionItem {
@@ -29,12 +32,13 @@ export interface AttentionItem {
 
 const n = (value: number) => value.toLocaleString('ar-EG-u-nu-latn')
 
-/** Bookings start on the hour, so a session is over once its hour is. */
+/** Bookings start on the hour, so a session is over once the hours it holds are. */
 export function isOverdueOpen(r: Reservation, now = new Date()): boolean {
   if (r.status !== 'confirmed') return false
   const today = todayISO()
   if (r.date !== today) return r.date < today
-  return Number((r.time ?? '').slice(0, 2)) < now.getHours()
+  const last = hoursHeld(slotOf(r.time), minutesOf(r)).at(-1)
+  return Number(last?.slot.slice(0, 2)) < now.getHours()
 }
 
 /** What needs somebody today, most pressing first. */
@@ -43,10 +47,13 @@ export function attentionItems(s: AttentionSources, now = new Date()): Attention
   const rows = s.unsettled ?? []
 
   const requests = rows.filter(r => r.status === 'pending' && r.booked_by === 'client').length
-  if (requests) out.push({ key: 'requests', icon: '🔔', tone: 'warn', to: '/reservations', text: `${n(requests)} طلب حجز من الموقع مستني تأكيد` })
+  if (requests) out.push({ key: 'requests', icon: '🔔', tone: 'warn', to: '/reservations?tab=requests', text: `${n(requests)} طلب حجز من الموقع مستني تأكيد` })
+
+  const contacts = (s.contacts ?? []).filter(c => !c.handled_at).length
+  if (contacts) out.push({ key: 'contacts', icon: '📬', tone: 'warn', to: '/contact-requests', text: `${n(contacts)} رسالة قديمة من الموقع محدش رد عليها` })
 
   const open = rows.filter(r => isOverdueOpen(r, now)).length
-  if (open) out.push({ key: 'open', icon: '⏰', tone: 'alert', to: '/clinic-day', text: `${n(open)} جلسة معادها عدّى ولسه متقفلتش` })
+  if (open) out.push({ key: 'open', icon: '⏰', tone: 'alert', to: '/clinic-day?list=open', text: `${n(open)} جلسة معادها عدّى ولسه متقفلتش` })
 
   for (const branch of BRANCHES) {
     const owing = rows.filter(r => branchOfReservation(r) === branch && isLive(r) && r.status !== 'pending' && dueOf(r) > 0)

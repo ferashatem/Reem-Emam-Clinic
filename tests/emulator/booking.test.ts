@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
-  confirmReservation, deleteReservation, requestBooking, saveBooking, setReservationStatus,
+  confirmReservation, deleteReservation, requestBooking, saveBooking, setArrived, setReservationStatus,
 } from '../../src/services/booking'
 import { getReservations } from '../../src/services/firestore'
 import type { Reservation } from '../../src/types'
@@ -53,6 +53,32 @@ describe('the desk', () => {
     await expect(setReservationStatus({ id, to: 'confirmed' })).rejects.toThrow(/فاضل فيها 0/)
   })
 
+  it('a 90-minute session holds both its hours, and needs both', async () => {
+    const id = await book({ serviceId: 'long' })
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60, '11:00': 60 })
+    await expect(book({ client: MONA, time: '11:00' })).rejects.toThrow(/فاضل فيها 0 دقيقة/)
+    await book({ client: MONA, time: '13:00' })
+    await expect(book({ serviceId: 'long', time: '12:00' })).rejects.toThrow(/منى/)
+    await expect(book({ serviceId: 'long', time: '20:00' })).rejects.toThrow(/قفل العيادة/)
+    await setReservationStatus({ id, to: 'cancelled' })
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '13:00': 30 })
+  })
+
+  it('marks an arrival on the day only, once, and forgets it when the booking moves', async () => {
+    const id = await book({ date: inDays(0) })
+    await setArrived(id, true)
+    const first = (await peek(`reservations/${id}`))?.arrived_at
+    expect(first).toBeTruthy()
+    await setArrived(id, true)
+    expect((await peek(`reservations/${id}`))?.arrived_at).toEqual(first)
+    await setArrived(id, false)
+    expect((await peek(`reservations/${id}`))?.arrived_at).toBeNull()
+    await setArrived(id, true)
+    await book({ id })
+    expect((await peek(`reservations/${id}`))?.arrived_at).toBeNull()
+    await expect(setArrived(id, true)).rejects.toThrow(/يوم الحجز/)
+  })
+
   it('refuses nonsense', async () => {
     await expect(book({ date: '2027-02-31' })).rejects.toThrow(/تاريخ/)
     await expect(book({ time: '03:00' })).rejects.toThrow(/مواعيد العيادة/)
@@ -91,6 +117,16 @@ describe('the website', () => {
     await login('desk')
     const [r] = await getReservations({ date: DAY })
     expect(await confirmReservation(r as Reservation)).toMatchObject({ reused: true, client: { id: 'sara' } })
+  })
+
+  it('books a long session over two hours, and not over somebody else', async () => {
+    await login(null)
+    await ask({ serviceId: 'long' })
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60, '11:00': 60 })
+    await expect(ask({ time: '11:00' })).rejects.toThrow(/اتحجز/)
+    await expect(ask({ serviceId: 'long', time: '09:00' })).rejects.toThrow(/اتحجز/)
+    await ask({ serviceId: 'long', time: '19:00' })
+    await expect(ask({ serviceId: 'long', time: '20:00' })).rejects.toThrow()
   })
 
   it("can't overfill an hour, book the past, or a day off", async () => {

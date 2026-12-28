@@ -252,7 +252,7 @@ export default function FollowUps() {
               >
                 افتحي متابعة
               </Button>
-              <BookLink to={bookingLink(base, { clientId: r.client_id, branch: branchOfReservation(r) })} />
+              <BookLink to={bookingLink(base, { clientId: r.client_id, branch: branchOfReservation(r), serviceId: r.service_id })} />
             </MessageRow>
           ))}
         </List>

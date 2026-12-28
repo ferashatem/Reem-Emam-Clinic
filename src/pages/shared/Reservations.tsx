@@ -52,7 +52,7 @@ import { asMessageClinic, buildConfirmationMessage, buildWhatsAppLink } from '..
 import { C } from '../../theme'
 import type { Branch, Reservation, Service } from '../../types'
 
-type TabKey = 'today' | 'upcoming' | 'past'
+type TabKey = 'today' | 'requests' | 'upcoming' | 'past'
 /** The desk can work one line at a time, or watch both at once. */
 type BranchFilter = Branch | 'all'
 
@@ -80,6 +80,8 @@ export default function StaffReservations() {
   // A window, not the whole archive — a patient's full history lives on her own
   // file. Held open, so a booking made on another screen shows up by itself.
   const live = useLiveReservations({ from: daysAgo(ARCHIVE_WINDOW_DAYS) })
+  /** Every request still waiting, whatever its day — one for next month is still waiting on us. */
+  const requests = useLiveReservations({ status: 'pending' })
   const setup = useLoader(async () => {
     const [services, clinic] = await Promise.all([
       // Hidden services too: a booking made on one still has to be readable.
@@ -89,10 +91,11 @@ export default function StaffReservations() {
     ])
     return { services, clinic: asMessageClinic(clinic) }
   })
-  const loading = live.loading || setup.loading
-  const error = live.error ?? setup.error
+  const loading = live.loading || requests.loading || setup.loading
+  const error = live.error ?? requests.error ?? setup.error
   function reload() {
     if (live.error) live.reload()
+    if (requests.error) requests.reload()
     if (setup.error) setup.reload()
   }
 
@@ -119,7 +122,7 @@ export default function StaffReservations() {
     if (params.has('new')) setParams({}, { replace: true, state: null })
   }, [params, setParams])
 
-  const [tab, setTab] = useState<TabKey>('today')
+  const [tab, setTab] = useState<TabKey>(params.get('tab') === 'requests' ? 'requests' : 'today')
   /**
    * Which line's book is on screen. It starts on both so nothing goes unseen
    * on a shared desk; switching narrows every tab, count and row below.
@@ -185,11 +188,14 @@ export default function StaffReservations() {
       `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
 
     return {
+      requests: (requests.data ?? [])
+        .filter(r => branchFilter === 'all' || branchOfReservation(r, services) === branchFilter)
+        .sort(byTime),
       today: todayList.sort(byTime),
       upcoming: upcoming.sort(byTime),
       past: past.sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)),
     }
-  }, [reservations, branchFilter, services])
+  }, [reservations, requests.data, branchFilter, services])
 
   const query = normalizeDigits(search.trim().toLowerCase())
   const visible = !query ? buckets[tab] : buckets[tab].filter(r =>
@@ -489,15 +495,10 @@ export default function StaffReservations() {
     </MuiButton>
   )
 
-  /** Waiting on someone to confirm it — wherever it was booked from. */
-  const pendingCount = useMemo(
-    () => buckets[tab].filter(r => r.status === 'pending').length,
-    [buckets, tab]
-  )
-
   /** The day's work: what is happening now, what is coming, and the archive. */
   const tabs = [
     { value: 'today' as const, label: 'النهاردة', count: buckets.today.length },
+    { value: 'requests' as const, label: 'طلبات جديدة', count: buckets.requests.length },
     { value: 'upcoming' as const, label: 'الجاية', count: buckets.upcoming.length },
     { value: 'past' as const, label: 'الأرشيف', count: buckets.past.length },
   ]
@@ -526,6 +527,7 @@ export default function StaffReservations() {
                   <Chip
                     size="small"
                     label={t.count}
+                    color={t.value === 'requests' ? 'error' : 'default'}
                     sx={{ height: 20, minWidth: 20, fontSize: '0.7rem', pointerEvents: 'none' }}
                   />
                 )}
@@ -565,16 +567,6 @@ export default function StaffReservations() {
         <Box sx={{ fontSize: '0.8rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
           {visible.length} من {reservations.length}
         </Box>
-        {/* The count the desk acts on — the rows themselves are marked too. */}
-        {pendingCount > 0 && (
-          <Chip
-            size="small"
-            color="warning"
-            variant="outlined"
-            label={`${pendingCount} محتاجة تأكيد`}
-            sx={{ fontSize: '0.75rem' }}
-          />
-        )}
         <Stack direction="row" spacing={0.75}>
           <Chip
             size="small" clickable label={`الكل ${reservations.length}`}
@@ -677,6 +669,7 @@ export default function StaffReservations() {
 
 const emptyTitles: Record<TabKey, string> = {
   today: 'مفيش حجوزات النهاردة',
+  requests: 'مفيش طلبات مستنية تأكيد',
   upcoming: 'مفيش حجوزات جاية',
   past: 'مفيش حجوزات سابقة',
 }

@@ -49,6 +49,7 @@ export const SERVICES: Service[] = [
   { id: 'laser', name: 'ليزر', branch: 'laser', parent_id: null, duration_minutes: 30, price: 500, is_active: true },
   { id: 'candela', name: 'كانديلا', parent_id: 'laser', is_active: true },
   { id: 'hour', name: 'جلسة ساعة', branch: 'laser', parent_id: null, duration_minutes: 60, price: 900, is_active: true },
+  { id: 'long', name: 'جسم كامل', branch: 'laser', parent_id: null, duration_minutes: 90, price: 2000, is_active: true },
   { id: 'consult', name: 'كشف', branch: 'consult', parent_id: null, duration_minutes: 60, price: 300, is_active: true },
 ]
 

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import {
   getClientById, getPaymentsByClient, getReservationsByClient, getServices, getSessionReportsByClient,
 } from '../../services/firestore'
-import { confirmReservation, setReservationStatus } from '../../services/booking'
+import { confirmReservation, setArrived, setReservationStatus } from '../../services/booking'
 import { getConsents, getTreatmentsByClient } from '../../services/clinical'
 import { getClientPackages } from '../../services/packages'
 import { useAuth } from '../../context/AuthContext'
@@ -48,17 +48,18 @@ import AddRounded from '@mui/icons-material/AddRounded'
 import DescriptionRounded from '@mui/icons-material/DescriptionRounded'
 import FolderSharedRounded from '@mui/icons-material/FolderSharedRounded'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
+import { isOverdueOpen } from '../../utils/attention'
 import { BRANCHES, BRANCH_INFO, branchOfReservation } from '../../utils/branches'
 import { isMedicalOutdated, reactionLabel, type TreatmentSheet } from '../../utils/clinical'
 import {
-  formatDateAr, formatDateShort, formatMoney, formatTime, todayISO, toNumber,
+  formatDateAr, formatDateShort, formatMoney, formatTime, toDate, todayISO, toNumber,
 } from '../../utils/formatters'
 import { isExpired, sessionsLeft } from '../../utils/packages'
 import { dueOf, isPriced, priceLabel, sumPayments } from '../../utils/pricing'
 import { isLive } from '../../utils/status'
 import { roundMoney } from '../../utils/validators'
 import { pricedService } from '../../utils/services'
-import { slotOf } from '../../utils/slots'
+import { hoursHeld, minutesOf, slotOf } from '../../utils/slots'
 import { buildWhatsAppLink } from '../../utils/whatsapp'
 import { C } from '../../theme'
 import type {
@@ -66,10 +67,13 @@ import type {
 } from '../../types'
 
 /** Where a patient sits relative to the clock — drives the badge and the sort accent. */
-type Turn = 'now' | 'late' | 'next' | 'done' | 'absent'
+type Turn = 'here' | 'now' | 'late' | 'next' | 'open' | 'request' | 'done' | 'absent'
 
-/** The left card holds two job lists: the day itself, and the money still owed. */
-type SideTab = 'queue' | 'debts'
+/** Three job lists: the day itself, sessions nobody closed, and the money still owed. */
+type SideTab = 'queue' | 'open' | 'debts'
+
+const arrivedAt = (r: Reservation) =>
+  formatTime(toDate(r.arrived_at)?.toTimeString().slice(0, 5) ?? '')
 
 /** Everything known about whoever is on screen. */
 interface PatientData {
@@ -90,10 +94,11 @@ export default function ClinicDay() {
   const base = useBasePath()
   const { confirm, dialog } = useConfirm()
 
+  const [params] = useSearchParams()
   const [date, setDate] = useState(todayISO())
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [sideTab, setSideTab] = useState<SideTab>('queue')
+  const [sideTab, setSideTab] = useState<SideTab>(params.get('list') === 'open' ? 'open' : 'queue')
   const [branch, setBranch] = useState<Branch | 'all'>('all')
   const panel = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -151,23 +156,35 @@ export default function ClinicDay() {
       const onDate = (r: Reservation) => (r.date === date ? 0 : 1)
       return onDate(a) - onDate(b) || `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
     })
+  /**
+   * Her hour is over and the session was never closed — whatever day it was.
+   * The day on screen can't show yesterday's, so without this they go unseen.
+   */
+  const unclosed = (ledger.data ?? [])
+    .filter(r => isOverdueOpen(r) && ofBranch(r))
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
   const debtsTotal = roundMoney(debts.reduce((s, r) => s + dueOf(r), 0))
 
   /**
-   * Whose turn it is: the booking sitting on the current hour, and if that hour
-   * is empty (or the day isn't today) the earliest one still not finished —
-   * a 9:00 session never marked done is still the doctor's next job at 10:15.
+   * Whose turn it is: whoever is actually here, then the booking sitting on the
+   * current hour, then the earliest one still not finished — a 9:00 session
+   * never marked done is still the doctor's next job at 10:15.
    */
+  const isNow = (r: Reservation) => isToday &&
+    hoursHeld(slotOf(r.time), minutesOf(r)).some(h => h.slot === slotOf(clock))
   const waiting = queue.filter(r => isLive(r) && r.status !== 'completed')
   const currentId = (
-    (isToday && waiting.find(r => slotOf(r.time) === slotOf(clock))) || waiting[0]
+    (isToday && (waiting.find(r => r.arrived_at) ?? waiting.find(isNow))) || waiting[0]
   )?.id ?? null
 
   function turnOf(r: Reservation): Turn {
     if (r.status === 'completed') return 'done'
     if (r.status === 'no_show') return 'absent'
-    if (r.id === currentId) return isToday && slotOf(r.time) === slotOf(clock) ? 'now' : 'late'
-    if (isToday && (r.time ?? '') < clock) return 'late'
+    if (r.status === 'pending') return 'request'
+    if (!isToday) return date < todayISO() ? 'open' : 'next'
+    if (r.arrived_at) return 'here'
+    if (isNow(r)) return 'now'
+    if ((r.time ?? '') < clock) return 'late'
     return 'next'
   }
 
@@ -235,6 +252,18 @@ export default function ClinicDay() {
       file.reload()
     } catch (err) {
       toast.error(messageFor(err), { duration: 6000 })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function markArrived(r: Reservation, arrived: boolean) {
+    setBusy(true)
+    try {
+      await setArrived(r.id, arrived, userProfile)
+      if (arrived) toast.success('اتسجل إنها وصلت')
+    } catch (err) {
+      toast.error(messageFor(err))
     } finally {
       setBusy(false)
     }
@@ -334,7 +363,7 @@ export default function ClinicDay() {
         <LoadingBlock />
       ) : day.error ? (
         <ErrorState message={day.error} onRetry={day.reload} />
-      ) : queue.length === 0 && debts.length === 0 ? (
+      ) : queue.length === 0 && debts.length === 0 && unclosed.length === 0 && sideTab === 'queue' ? (
         <EmptyState
           icon="🗓️"
           title={isToday ? 'مفيش حالات النهاردة' : 'مفيش حالات في اليوم ده'}
@@ -356,10 +385,11 @@ export default function ClinicDay() {
               variant="fullWidth"
               sx={{
                 borderBottom: `1px solid ${C.primarySoft}`,
-                '& .MuiTab-root': { minHeight: 48, fontWeight: 700, fontSize: '0.85rem' },
+                '& .MuiTab-root': { minHeight: 48, minWidth: 0, px: 1, fontWeight: 700, fontSize: '0.85rem' },
               }}
             >
               <Tab value="queue" label={<TabLabel text="الطابور" count={queue.length} />} />
+              <Tab value="open" label={<TabLabel text="ما اتقفلتش" count={unclosed.length} color="error" />} />
               <Tab
                 value="debts"
                 label={<TabLabel text="تحصيل" count={debts.length} color="warning" />}
@@ -390,6 +420,20 @@ export default function ClinicDay() {
                 <ErrorState message={ledger.error} onRetry={ledger.reload} />
               ) : ledger.loading && !ledger.data ? (
                 <LoadingBlock />
+              ) : sideTab === 'open' ? (
+                unclosed.length === 0 ? (
+                  <ListNote text="كل الجلسات اللي فاتت اتقفلت 🎉" />
+                ) : (
+                  <Stack spacing={1}>
+                    <p className="text-xs text-gray-500 px-1">معادها عدّى ولسه من غير سعر ولا دفع.</p>
+                    {unclosed.map(r => (
+                      <UnclosedRow
+                        key={r.id} r={r} busy={busy}
+                        onFinish={() => setClosing(r)} onNoShow={() => { void markNoShow(r) }}
+                      />
+                    ))}
+                  </Stack>
+                )
               ) : debts.length === 0 ? (
                 <ListNote text="مفيش فلوس متبقية على حد 🎉" />
               ) : (
@@ -444,6 +488,7 @@ export default function ClinicDay() {
                 data={patient}
                 onConfirm={() => markConfirmed(selected)}
                 onClose={() => setClosing(selected)}
+                onArrive={arrived => { void markArrived(selected, arrived) }}
                 onNoShow={() => { void markNoShow(selected) }}
                 onCancel={() => setCancelling(selected)}
                 onRestore={() => { void moveTo(selected, 'confirmed', 'الحجز رجع ✅') }}
@@ -496,9 +541,12 @@ export default function ClinicDay() {
 // ─── Queue row ───────────────────────────────────────────────────────────────
 
 const turnStyles: Record<Turn, { label: string; bg: string; color: string; border: string }> = {
-  now:  { label: 'دورها دلوقتي', bg: '#8B3A52', color: '#fff',    border: '#8B3A52' },
-  late: { label: 'مستنية',       bg: '#FEF3C7', color: '#92400E', border: '#FDBA74' },
+  here: { label: 'وصلت',         bg: '#0F766E', color: '#fff',    border: '#0F766E' },
+  now:  { label: 'معادها دلوقتي', bg: '#8B3A52', color: '#fff',    border: '#8B3A52' },
+  late: { label: 'اتأخرت',       bg: '#FEF3C7', color: '#92400E', border: '#FDBA74' },
   next: { label: 'الجاية',       bg: '#FDF6F0', color: '#8B3A52', border: '#F2C4CE' },
+  open: { label: 'ما اتقفلتش',   bg: '#FEE2E2', color: '#991B1B', border: '#FECACA' },
+  request: { label: 'محتاجة تأكيد', bg: '#EFF6FF', color: '#1E40AF', border: '#BFDBFE' },
   done: { label: 'خلصت',         bg: '#D1FAE5', color: '#065F46', border: '#A7F3D0' },
   absent: { label: 'محضرتش',     bg: '#F3E8FF', color: '#6B21A8', border: '#E5E7EB' },
 }
@@ -583,7 +631,7 @@ function QueueRow({
 
         <Chip
           size="small"
-          label={style.label}
+          label={turn === 'here' ? `وصلت ${arrivedAt(r)}` : style.label}
           sx={{
             flexShrink: 0,
             backgroundColor: style.bg,
@@ -593,6 +641,25 @@ function QueueRow({
         />
       </Stack>
     </ButtonBase>
+  )
+}
+
+// ─── A session nobody closed ─────────────────────────────────────────────────
+
+function UnclosedRow({ r, busy, onFinish, onNoShow }: {
+  r: Reservation; busy: boolean; onFinish: () => void; onNoShow: () => void
+}) {
+  return (
+    <Paper variant="outlined" sx={{ p: 1.25, borderColor: '#FECACA' }}>
+      <p className="font-semibold text-sm truncate" style={{ color: C.text }}>{r.client_name || 'بدون اسم'}</p>
+      <p className="text-xs text-gray-500 truncate">
+        {r.date === todayISO() ? 'النهاردة' : formatDateShort(r.date)} {formatTime(r.time)} · {r.service_name || 'خدمة'}
+      </p>
+      <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+        <MuiButton size="small" variant="contained" disabled={busy} onClick={onFinish} sx={{ flex: 1 }}>إنهاء الجلسة</MuiButton>
+        <MuiButton size="small" color="secondary" disabled={busy} onClick={onNoShow}>محضرتش</MuiButton>
+      </Stack>
+    </Paper>
   )
 }
 
@@ -669,6 +736,7 @@ interface PanelProps {
   data: PatientData | null
   onConfirm: () => void
   onClose: () => void
+  onArrive: (arrived: boolean) => void
   onNoShow: () => void
   onCancel: () => void
   onRestore: () => void
@@ -677,7 +745,7 @@ interface PanelProps {
 
 function PatientPanel({
   r, service, turn, base, busy, isLaser, seesReports, error, onRetry, data,
-  onConfirm, onClose, onNoShow, onCancel, onRestore, onWrite,
+  onConfirm, onClose, onArrive, onNoShow, onCancel, onRestore, onWrite,
 }: PanelProps) {
   const client = data?.client ?? null
   const priced = isPriced(r)
@@ -734,7 +802,7 @@ function PatientPanel({
             <p className="text-xs text-gray-500 mt-0.5 tabular-nums text-end" dir="ltr">{phone || '—'}</p>
           </Box>
           <Chip
-            label={turnStyles[turn].label}
+            label={turn === 'here' ? `وصلت ${arrivedAt(r)}` : turnStyles[turn].label}
             sx={{
               flexShrink: 0,
               backgroundColor: turnStyles[turn].bg,
@@ -776,6 +844,19 @@ function PatientPanel({
 
           {/* What she does now, ahead of anything there is to read */}
           <Stack spacing={1.25} sx={{ mb: 2.5 }}>
+            {open && r.date === todayISO() && (r.arrived_at ? (
+              <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <span className="text-sm font-semibold" style={{ color: '#0F766E' }}>✓ وصلت الساعة {arrivedAt(r)}</span>
+                <MuiButton size="small" color="inherit" disabled={busy} onClick={() => onArrive(false)}>لسه ما وصلتش</MuiButton>
+              </Stack>
+            ) : (
+              <MuiButton
+                variant="contained" size="large" fullWidth disabled={busy} onClick={() => onArrive(true)}
+                sx={{ backgroundColor: '#0F766E', '&:hover': { backgroundColor: '#115E59' } }}
+              >
+                وصلت العيادة
+              </MuiButton>
+            ))}
             {steps.length > 0 && <Steps steps={steps} busy={busy} />}
             {canClose && (
               <MuiButton
@@ -1011,7 +1092,7 @@ function Metric({ icon, label, value, color = C.primary }: {
 
 /** A tab's name with the size of the list behind it. */
 function TabLabel({ text, count, color }: {
-  text: string; count: number; color?: 'warning'
+  text: string; count: number; color?: 'warning' | 'error'
 }) {
   return (
     <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>

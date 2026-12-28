@@ -192,8 +192,25 @@ service cloud.firestore {
       // The hour is claimed in the same write, and still holds 60 minutes.
       function claimsHerHour() {
         let d = request.resource.data;
-        return d.duration_minutes is int && d.duration_minutes > 0 &&
-          hourAfter() >= d.duration_minutes && hourAfter() <= 60;
+        return d.duration_minutes is int && d.duration_minutes > 0 && (
+          (d.duration_minutes <= 60 && hourAfter() >= d.duration_minutes && hourAfter() <= 60) ||
+          (d.duration_minutes > 60 && d.duration_minutes <= 180 && claimsWholeHours()));
+      }
+
+      // Longer than an hour: every hour it reaches into was empty and is now
+      // full, and the last one still starts before closing.
+      function claimsWholeHours() {
+        let d = request.resource.data;
+        let hours = ['09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00'];
+        let first = int(d.time[0:2]) - 9;
+        let long = d.duration_minutes > 120;
+        let path = /databases/$(database)/documents/availability/$(d.branch == 'consult' ? d.date + '_consult' : d.date);
+        let before = exists(path) ? get(path).data.get('used', {}) : {};
+        let after = getAfter(path).data.used;
+        return first + (long ? 2 : 1) <= 11 &&
+          before.get(hours[first], 0) == 0 && after[hours[first]] == 60 &&
+          before.get(hours[first + 1], 0) == 0 && after[hours[first + 1]] == 60 &&
+          (!long || (before.get(hours[first + 2], 0) == 0 && after[hours[first + 2]] == 60));
       }
 
       function validBooking() {
@@ -249,11 +266,11 @@ service cloud.firestore {
     // minutes are spoken for, and the hours with none left.
     //
     // Keying the line into the document id is what keeps the two rooms apart
-    // here: a visitor's write below can only ever move one hour of the one day
+    // here: a visitor's write below can only ever move hours of the one day
     // she is booking, so she cannot reach into the other line's schedule.
     //
     // The team rebuilds it from the bookings on every write; a visitor may only
-    // add her own session's minutes to a single hour, never clear the day.
+    // add her own session's minutes to the hours it needs, never clear the day.
     match /availability/{dayKey} {
       function isSlotList(value) {
         return value is list && value.size() <= 24;
@@ -263,13 +280,13 @@ service cloud.firestore {
         return value is map && value.size() <= 24;
       }
 
-      // The minutes a visitor moved. One hour per request, and an hour's entry
-      // may never be dropped — only the desk (an authenticated write above)
+      // The minutes a visitor moved: one hour, or up to three for a long session.
+      // An hour's entry may never be dropped — only the desk (an authenticated write above)
       // can lower or clear what a day already holds.
-      function movesOneHour() {
+      function movesHerHours() {
         let before = resource.data.get('used', {});
         let diff = request.resource.data.used.diff(before);
-        return diff.affectedKeys().size() == 1 && diff.removedKeys().size() == 0;
+        return diff.affectedKeys().size() in [1, 2, 3] && diff.removedKeys().size() == 0;
       }
 
       allow read: if true;
@@ -277,15 +294,15 @@ service cloud.firestore {
 
       allow create: if request.resource.data.keys().hasOnly(['taken', 'used']) &&
         isUsageMap(request.resource.data.used) &&
-        request.resource.data.used.size() == 1 &&
+        request.resource.data.used.size() in [1, 2, 3] &&
         isSlotList(request.resource.data.taken) &&
-        request.resource.data.taken.size() <= 1;
+        request.resource.data.taken.size() <= 3;
 
       allow update: if request.resource.data.keys().hasOnly(['taken', 'used']) &&
         isUsageMap(request.resource.data.used) &&
         isSlotList(request.resource.data.taken) &&
         request.resource.data.taken.hasAll(resource.data.get('taken', [])) &&
-        movesOneHour();
+        movesHerHours();
     }
 
     // ── Timetable ───────────────────────────────────────────────────────────

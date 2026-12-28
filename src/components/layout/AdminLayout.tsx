@@ -17,8 +17,6 @@ const links: NavItem[] = [
   { to: '/admin/analytics', label: 'التقارير والأداء', icon: '📊', group: 'الفلوس' },
   { to: '/admin/devices', label: 'الأجهزة', icon: '⚙️', group: 'العيادة' },
   { to: '/admin/inventory', label: 'المخزون', icon: '📦', group: 'العيادة' },
-  { to: '/admin/reviews', label: 'التقييمات', icon: '⭐', group: 'العيادة' },
-  { to: '/admin/contact-requests', label: 'طلبات التواصل', icon: '📬', group: 'العيادة' },
   { to: '/admin/audit', label: 'سجل العمليات', icon: '🔎', group: 'العيادة' },
 ]
 

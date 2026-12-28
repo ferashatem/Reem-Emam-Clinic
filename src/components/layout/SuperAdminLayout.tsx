@@ -16,8 +16,6 @@ const links: NavItem[] = [
   { to: '/super-admin/analytics', label: 'التقارير والأداء', icon: '📊', group: 'الفلوس' },
   { to: '/super-admin/devices', label: 'الأجهزة', icon: '⚙️', group: 'العيادة' },
   { to: '/super-admin/inventory', label: 'المخزون', icon: '📦', group: 'العيادة' },
-  { to: '/super-admin/reviews', label: 'التقييمات', icon: '⭐', group: 'العيادة' },
-  { to: '/super-admin/contact-requests', label: 'طلبات التواصل', icon: '📬', group: 'العيادة' },
   { to: '/super-admin/services', label: 'الخدمات', icon: '✨', group: 'الإدارة' },
   { to: '/super-admin/admins', label: 'الفريق', icon: '👩‍💼', group: 'الإدارة' },
   { to: '/super-admin/audit', label: 'سجل العمليات', icon: '🔎', group: 'الإدارة' },

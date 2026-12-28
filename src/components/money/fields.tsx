@@ -32,13 +32,21 @@ export function MoneyInput({ label, value, onChange, className = '', ...props }:
   )
 }
 
-export function MethodPicker({ value, onChange, disabled }: {
-  value: PaymentMethod
+export const PICK_METHOD = 'اختاري طريقة الدفع'
+
+/** Opens on nothing chosen: a card payment left on «كاش» is a short drawer that evening. */
+export function MethodPicker({ value, onChange, disabled, error }: {
+  value: PaymentMethod | null
+  error?: string
   onChange: (method: PaymentMethod) => void
   disabled?: boolean
 }) {
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label="طريقة الدفع">
+    <div role="group" aria-label="طريقة الدفع">
+    <p className="text-sm font-medium mb-2" style={{ color: C.text }}>
+      طريقة الدفع <span className="text-red-500">*</span>
+    </p>
+    <div className="flex flex-wrap gap-2">
       {PAYMENT_METHODS.map(m => (
         <button
           key={m.value}
@@ -54,6 +62,8 @@ export function MethodPicker({ value, onChange, disabled }: {
           {m.label}
         </button>
       ))}
+    </div>
+    {error && <p role="alert" className="text-xs text-red-600 mt-1.5">{error}</p>}
     </div>
   )
 }

@@ -9,6 +9,8 @@ import { todayISO } from './formatters'
 export const CLINIC_OPEN_HOUR = 9
 export const CLINIC_CLOSE_HOUR = 21
 export const SLOT_MINUTES = 60
+/** The longest session that can be booked. The rules allow a visitor the same three hours. */
+export const MAX_SESSION_MINUTES = 180
 
 export const CLINIC_SLOTS: string[] = buildSlots()
 
@@ -52,8 +54,22 @@ export function minutesOf(
   fallback = SLOT_MINUTES
 ): number {
   const n = Number(r.duration_minutes)
-  if (Number.isFinite(n) && n > 0) return Math.min(n, SLOT_MINUTES)
-  return Math.min(Math.max(1, fallback), SLOT_MINUTES)
+  if (Number.isFinite(n) && n > 0) return Math.min(n, MAX_SESSION_MINUTES)
+  return Math.min(Math.max(1, fallback), MAX_SESSION_MINUTES)
+}
+
+/**
+ * The hours a session starting at `slot` holds, and how much of each. One that
+ * fits in an hour shares it; a longer one takes every hour it reaches into
+ * whole — otherwise somebody could be booked at 2:00 onto a laser that is busy
+ * until half past.
+ */
+export function hoursHeld(slot: string, minutes: number): { slot: string; minutes: number }[] {
+  if (minutes <= SLOT_MINUTES) return [{ slot, minutes: Math.max(0, minutes) }]
+  const first = Number(slot.slice(0, 2))
+  return Array.from({ length: Math.ceil(minutes / SLOT_MINUTES) }, (_, i) => ({
+    slot: `${String(first + i).padStart(2, '0')}:00`, minutes: SLOT_MINUTES,
+  }))
 }
 
 /**
@@ -84,7 +100,9 @@ export function slotUsage(
     if (exceptId && r.id === exceptId) continue
     const slot = slotOf(r.time)
     if (!slot) continue
-    used.set(slot, (used.get(slot) ?? 0) + minutesOf(r, minutesFor?.(r)))
+    for (const h of hoursHeld(slot, minutesOf(r, minutesFor?.(r)))) {
+      used.set(h.slot, (used.get(h.slot) ?? 0) + h.minutes)
+    }
   }
   return used
 }
@@ -92,6 +110,13 @@ export function slotUsage(
 /** Whether a session of `minutes` still fits in an hour that's `used` deep. */
 export function fitsInSlot(used: number, minutes: number): boolean {
   return used + Math.max(0, minutes) <= SLOT_MINUTES
+}
+
+/** Whether a session starting at `slot` has room in every hour it needs, before closing. */
+export function fitsAt(usedIn: (slot: string) => number | undefined, slot: string, minutes: number): boolean {
+  const hours = hoursHeld(slot, minutes)
+  return hours.every(h => fitsInSlot(usedIn(h.slot) ?? 0, h.minutes)) &&
+    (hours.length === 1 || CLINIC_SLOTS.includes(hours[hours.length - 1].slot))
 }
 
 /** What's left of an hour, never below zero. */
@@ -107,7 +132,8 @@ export function freeMinutes(used: number): number {
 export function takenSlots(
   reservations: Reservation[],
   date: string,
-  exceptId?: string | null
+  exceptId?: string | null,
+  minutesFor?: (r: Reservation) => number
 ): Map<string, Reservation[]> {
   const map = new Map<string, Reservation[]>()
   if (!date) return map
@@ -117,9 +143,11 @@ export function takenSlots(
     if (exceptId && r.id === exceptId) continue
     const slot = slotOf(r.time)
     if (!slot) continue
-    const list = map.get(slot)
-    if (list) list.push(r)
-    else map.set(slot, [r])
+    for (const h of hoursHeld(slot, minutesOf(r, minutesFor?.(r)))) {
+      const list = map.get(h.slot)
+      if (list) list.push(r)
+      else map.set(h.slot, [r])
+    }
   }
   return map
 }

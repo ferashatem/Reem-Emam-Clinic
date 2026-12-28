@@ -182,6 +182,8 @@ function reservationQuery(filters?: ReservationFilters) {
   } else {
     if (filters?.from) clauses.push(where('date', '>=', filters.from))
     if (filters?.to) clauses.push(where('date', '<=', filters.to))
+    // Asked for on its own it must not pull in the whole archive to find a few.
+    if (!clauses.length && filters?.status) clauses.push(where('status', '==', filters.status))
   }
 
   return clauses.length

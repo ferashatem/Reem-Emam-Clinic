@@ -118,9 +118,9 @@ export interface Reservation {
   service_id: string
   service_name?: string
   /**
-   * How much of the hour this session takes, snapshotted at booking time. The
-   * hour holds 60 minutes in total, so a 15-minute session leaves 45 for
-   * whoever books next. Absent = the booking holds the whole hour.
+   * How long this session runs, snapshotted at booking time. An hour holds 60
+   * minutes in total, so a 15-minute session leaves 45 for whoever books next;
+   * one longer than an hour holds every hour it reaches into. Absent = the booking holds the whole hour.
    */
   duration_minutes?: number | null
   /**
@@ -148,6 +148,8 @@ export interface Reservation {
   /** What came off the listed price, and why. */
   discount?: number
   discount_reason?: string
+  /** When she walked in. Cleared when the booking moves or is called off. */
+  arrived_at?: Timestamp | null
   /** Who actually did the session — what the performance report counts. */
   performed_by?: string | null
   performed_by_name?: string | null

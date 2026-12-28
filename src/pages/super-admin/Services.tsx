@@ -28,7 +28,7 @@ import { formatMoney, toNumber } from '../../utils/formatters'
 import { groupServices, sessionMinutes } from '../../utils/services'
 import { BRANCHES, BRANCH_INFO, DEFAULT_BRANCH, branchOf } from '../../utils/branches'
 import { BranchPill } from '../../components/ui/Pills'
-import { SLOT_MINUTES } from '../../utils/slots'
+import { MAX_SESSION_MINUTES, SLOT_MINUTES } from '../../utils/slots'
 import { C } from '../../theme'
 import type { Branch, Service } from '../../types'
 
@@ -41,8 +41,8 @@ interface ServiceForm {
   branch: Branch
 }
 
-/** The lengths a session actually runs to — an hour holds 60 minutes of them. */
-const durationChoices = [15, 20, 30, 45, 60]
+/** The lengths a session actually runs to. */
+const durationChoices = [15, 20, 30, 45, 60, 90, 120]
 
 /**
  * What one session of this service costs. It's what the closing sheet opens the
@@ -55,8 +55,10 @@ function priceOf(s: Service) {
     : { value: '', priced: false }
 }
 
-/** How many of these sessions the clinic can stack inside one hour. */
+/** How many of these sessions fit in one hour — or how many hours one takes. */
 function perHour(minutes: number) {
+  const hours = Math.ceil(minutes / SLOT_MINUTES)
+  if (hours > 1) return hours === 2 ? 'بتحجز ساعتين' : `بتحجز ${hours} ساعات`
   const n = Math.floor(SLOT_MINUTES / minutes)
   return n > 1 ? `${n} جلسات في الساعة` : 'جلسة واحدة في الساعة'
 }
@@ -399,7 +401,7 @@ export default function Services() {
             error={errors.duration_minutes?.message}
             hint={parent
               ? 'سيبيها فاضية عشان تاخد مدة الخدمة الرئيسية'
-              : 'الساعة فيها ٦٠ دقيقة — الجلسة اللي بنص ساعة بتسيب نص الساعة مفتوح لحد تاني'}
+              : 'الساعة فيها ٦٠ دقيقة — الجلسة اللي بنص ساعة بتسيب نص الساعة مفتوح لحد تاني، واللي أكتر من ساعة بتحجز الساعات كلها (أقصى حاجة ٣ ساعات)'}
           >
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2">
@@ -420,7 +422,7 @@ export default function Services() {
               <Input
                 {...register('duration_minutes', {
                   validate: numberRule('مدة الجلسة', {
-                    min: MIN_SESSION_MINUTES, max: SLOT_MINUTES, integer: true, optional: true,
+                    min: MIN_SESSION_MINUTES, max: MAX_SESSION_MINUTES, integer: true, optional: true,
                   }),
                 })}
                 invalid={!!errors.duration_minutes}

@@ -7,7 +7,7 @@ import { useAuth } from '../../context/AuthContext'
 import { messageFor } from '../../hooks/useLoader'
 import Modal from '../ui/Modal'
 import { Button, Field, Textarea } from '../ui/Form'
-import { MethodPicker, MoneyInput, Notice, Summary } from '../money/fields'
+import { MethodPicker, MoneyInput, Notice, PICK_METHOD, Summary } from '../money/fields'
 import { ReceiptPanel } from '../money/Receipt'
 import { packageDue, unusedValue } from './state'
 import { formatMoney } from '../../utils/formatters'
@@ -31,9 +31,10 @@ function Collect({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
   const { userProfile } = useAuth()
   const due = packageDue(pkg)
   const [amount, setAmount] = useState(String(due))
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [note, setNote] = useState('')
   const [error, setError] = useState<string>()
+  const [methodError, setMethodError] = useState<string>()
   const [saving, setSaving] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptSource | null>(null)
 
@@ -43,6 +44,7 @@ function Collect({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
   async function submit() {
     if (!value.ok) return setError(value.error)
     if (value.value > due) return setError(`المبلغ أكبر من المتبقي (${formatMoney(due)})`)
+    if (!method) return setMethodError(PICK_METHOD)
     setSaving(true)
     try {
       const paymentId = await createPayment({
@@ -82,7 +84,7 @@ function Collect({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
               onChange={v => { setAmount(v); setError(undefined) }}
             />
           </Field>
-          <MethodPicker value={method} onChange={setMethod} />
+          <MethodPicker value={method} error={methodError} onChange={m => { setMethod(m); setMethodError(undefined) }} />
           <Textarea
             value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={500}
             aria-label="ملاحظة على الدفعة" placeholder="ملاحظة على الدفعة (اختياري)"
@@ -105,9 +107,9 @@ export function CancelPackageSheet({ pkg, ...props }: Props) {
 function Cancel({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
   const { userProfile } = useAuth()
   const [amount, setAmount] = useState('')
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [reason, setReason] = useState('')
-  const [errors, setErrors] = useState<{ amount?: string; reason?: string; form?: string }>({})
+  const [errors, setErrors] = useState<{ amount?: string; reason?: string; method?: string; form?: string }>({})
   const [saving, setSaving] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptSource | null>(null)
 
@@ -121,13 +123,14 @@ function Cancel({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
     if (value && !value.ok) next.amount = value.error
     else if (refund > pkg.paid_amount) next.amount = `مينفعش ترجّعي أكتر من اللي اتدفع (${formatMoney(pkg.paid_amount)})`
     if (reason.trim().length < 3) next.reason = 'اكتبي سبب الإلغاء'
+    if (refund > 0 && !method) next.method = PICK_METHOD
     setErrors(next)
     if (Object.keys(next).length > 0) return
 
     setSaving(true)
     try {
       await cancelPackage({
-        id: pkg.id, reason, refund: refund > 0 ? { amount: refund, method } : null, actor: userProfile,
+        id: pkg.id, reason, refund: refund > 0 && method ? { amount: refund, method } : null, actor: userProfile,
       })
       if (refund > 0) setReceipt({ packageId: pkg.id, show: 'last' })
       else {
@@ -184,7 +187,7 @@ function Cancel({ pkg, onClose, onSaved }: Props & { pkg: ClientPackage }) {
               </div>
             </Field>
           )}
-          {refund > 0 && <MethodPicker value={method} onChange={setMethod} />}
+          {refund > 0 && <MethodPicker value={method} error={errors.method} onChange={m => { setMethod(m); setErrors({}) }} />}
           <Field label="سبب الإلغاء" required error={errors.reason}>
             <Textarea
               value={reason} onChange={e => { setReason(e.target.value); setErrors({}) }}

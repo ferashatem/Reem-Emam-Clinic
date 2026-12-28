@@ -18,7 +18,7 @@ import { formatMoney, formatTime, todayISO } from '../../utils/formatters'
 import { addDaysISO } from '../../utils/deskQueues'
 import { priceOf } from '../../utils/pricing'
 import { groupServices, optionsOf, pricedService, sessionMinutes } from '../../utils/services'
-import { CLINIC_SLOTS, fitsInSlot, isSlotPast, slotOf, slotUsage } from '../../utils/slots'
+import { CLINIC_SLOTS, fitsAt, isSlotPast, slotOf, slotUsage } from '../../utils/slots'
 import { BRANCH_INFO, branchOf, reservationsOfBranch } from '../../utils/branches'
 import { normalizeDigits, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
@@ -37,7 +37,7 @@ interface Props {
   onSaved: () => void
 }
 
-const QUICK_DAYS = [['النهاردة', 0], ['بكرة', 1], ['بعد بكرة', 2]] as const
+const QUICK_DAYS = [['النهاردة', 0], ['بكرة', 1], ['بعد أسبوع', 7], ['بعد ٤ أسابيع', 28]] as const
 
 /**
  * A booking is only who, what, and when. The price isn't settled until the
@@ -75,12 +75,13 @@ export default function BookingFormModal({
         notes: target.notes ?? '',
       }
     }
+    const wanted = services.find(s => s.id === prefill?.serviceId && s.is_active === true)
     return {
       mode: prefill?.phone && !prefill.clientId ? 'new' : 'picker',
       clientId: prefill?.clientId ?? '',
       name: prefill?.name ?? '',
       phone: prefill?.phone ?? '',
-      mainId: '', optionId: '',
+      mainId: wanted ? wanted.parent_id || wanted.id : '', optionId: wanted?.parent_id ? wanted.id : '',
       date: prefill?.date || todayISO(),
       time: prefill?.time ?? '',
       notes: '',
@@ -152,7 +153,7 @@ export default function BookingFormModal({
     : CLINIC_SLOTS
   const slots = times.map(slot => ({
     slot,
-    full: !fitsInSlot(usage.get(slotOf(slot)) ?? 0, minutes),
+    full: !fitsAt(s => usage.get(s), slotOf(slot), minutes),
     started: isSlotPast(values.date, slot),
   }))
   const freeCount = slots.filter(s => !s.full && !s.started).length

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Modal from '../ui/Modal'
 import { Button } from '../ui/Form'
@@ -85,8 +86,10 @@ export default function Receipt({ data }: { data: ReceiptData }) {
  * money is already recorded, and a receipt that won't load must not look like
  * a payment that didn't go through.
  */
-export function ReceiptPanel({ source, message, onDone }: {
+export function ReceiptPanel({ source, message, onDone, extra }: {
   source: ReceiptSource
+  /** What usually comes next, above the way out. */
+  extra?: ReactNode
   message?: string
   onDone: () => void
 }) {
@@ -101,6 +104,7 @@ export function ReceiptPanel({ source, message, onDone }: {
             onRetry={reload}
           />
         ) : <Receipt data={data} />}
+      {extra}
       <Button type="button" variant="outline" className="w-full" onClick={onDone}>تمام</Button>
     </div>
   )

@@ -71,6 +71,8 @@ describe('attention list', () => {
   it('an hour is overdue only once it is over', () => {
     expect(isOverdueOpen(booking({}), at(10))).toBe(false)
     expect(isOverdueOpen(booking({}), at(11))).toBe(true)
+    expect(isOverdueOpen(booking({ duration_minutes: 90 }), at(11))).toBe(false)
+    expect(isOverdueOpen(booking({ duration_minutes: 90 }), at(12))).toBe(true)
     expect(isOverdueOpen(booking({ date: '2020-01-01' }), at(0))).toBe(true)
     expect(isOverdueOpen(booking({ date: '2099-01-01' }), at(23))).toBe(false)
     expect(isOverdueOpen(booking({ status: 'cancelled' }), at(23))).toBe(false)

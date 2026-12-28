@@ -13,6 +13,7 @@ import {
   DEFAULT_REVIEW_LINK, asMessageClinic, buildAfterCareMessage, buildConfirmationMessage, buildNoShowMessage,
   buildRecallMessage, buildReminderMessage, buildReviewMessage, buildWhatsAppLink,
 } from '../../src/utils/whatsapp'
+import { fitsAt, hoursHeld, slotUsage } from '../../src/utils/slots'
 import type { FollowUp, Service } from '../../src/types'
 
 const TODAY = '2026-08-12'
@@ -23,6 +24,32 @@ const stamp = { seconds: 1 } as never
 const row = (id: string, over: Partial<DeskReservation> = {}): DeskReservation => ({
   id, client_id: 'sara', client_name: 'سارة', client_phone: '+201012345678', service_id: 's',
   price_at_booking: 0, date: TODAY, time: '10:00', status: 'confirmed', ...over,
+})
+
+describe('sessions longer than an hour', () => {
+  const usage = (...rows: DeskReservation[]) => {
+    const used = slotUsage(rows, TODAY)
+    return (slot: string) => used.get(slot)
+  }
+
+  it('hold every hour they reach into, whole', () => {
+    expect(hoursHeld('10:00', 45)).toEqual([{ slot: '10:00', minutes: 45 }])
+    expect(hoursHeld('10:00', 60)).toEqual([{ slot: '10:00', minutes: 60 }])
+    expect(hoursHeld('09:00', 90).map(h => h.slot)).toEqual(['09:00', '10:00'])
+    expect(hoursHeld('10:00', 180).map(h => h.minutes)).toEqual([60, 60, 60])
+    expect([...slotUsage([row('a', { duration_minutes: 90 })], TODAY)]).toEqual([['10:00', 60], ['11:00', 60]])
+  })
+
+  it('need every one of those hours free, and an end before closing', () => {
+    const busy = usage(row('a', { time: '11:00', duration_minutes: 15 }))
+    expect(fitsAt(busy, '10:00', 60)).toBe(true)
+    expect(fitsAt(busy, '10:00', 90)).toBe(false)
+    expect(fitsAt(busy, '11:00', 45)).toBe(true)
+    expect(fitsAt(busy, '12:00', 90)).toBe(true)
+    expect(fitsAt(usage(), '19:00', 120)).toBe(true)
+    expect(fitsAt(usage(), '20:00', 60)).toBe(true)
+    expect(fitsAt(usage(), '20:00', 90)).toBe(false)
+  })
 })
 
 describe('whatsapp', () => {
@@ -119,7 +146,7 @@ describe('the deep link', () => {
   it('drops what makes no sense', () => {
     expect(readBookingLink(new URLSearchParams('client=x'))).toBeNull()
     expect(readBookingLink(new URLSearchParams('new=1&date=2026-02-31&time=03:00&branch=spa'), { visitorName: 5 }))
-      .toEqual({ clientId: '', date: '', time: '', branch: null, name: '', phone: '' })
+      .toEqual({ clientId: '', date: '', time: '', branch: null, serviceId: '', name: '', phone: '' })
   })
 })
 

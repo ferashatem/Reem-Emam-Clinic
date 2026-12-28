@@ -11,7 +11,7 @@ import { closedReason } from '../utils/closedDays'
 import { formatDateShort, formatMoney, formatTime, toNumber, todayISO } from '../utils/formatters'
 import { serviceLabel, sessionMinutes } from '../utils/services'
 import {
-  CLINIC_SLOTS, SLOT_MINUTES, fitsInSlot, freeMinutes, isSlotPast, slotOf, slotUsage, takenSlots,
+  CLINIC_SLOTS, SLOT_MINUTES, fitsAt, fitsInSlot, freeMinutes, hoursHeld, isSlotPast, slotOf, slotUsage, takenSlots,
 } from '../utils/slots'
 import { canMoveTo } from '../utils/status'
 import {
@@ -63,12 +63,15 @@ async function claimHour(
     const before = fingerprint((await getDoc(dayRef)).data())
     const mine = reservationsOfBranch(await dayBookings(want.date), want.branch, services)
     const slot = slotOf(want.time)
-    const used = slotUsage(mine, want.date, want.id, lengthOf).get(slot) ?? 0
-    if (!fitsInSlot(used, want.minutes)) {
-      const who = (takenSlots(mine, want.date, want.id).get(slot) ?? [])
+    const usage = slotUsage(mine, want.date, want.id, lengthOf)
+    if (!fitsAt(s => usage.get(s), slot, want.minutes)) {
+      const full = hoursHeld(slot, want.minutes).find(h => !fitsInSlot(usage.get(h.slot) ?? 0, h.minutes))
+      if (!full) throw new ClinicError(`الجلسة دي ${want.minutes} دقيقة وهتعدّي ميعاد قفل العيادة — اختاري معاد بدري`)
+      const used = usage.get(full.slot) ?? 0
+      const who = (takenSlots(mine, want.date, want.id, lengthOf).get(full.slot) ?? [])
         .map(r => r.client_name || 'بدون اسم')
       throw new ClinicError(
-        `الساعة ${formatTime(slot)} فاضل فيها ${freeMinutes(used)} دقيقة بس (${who.join('، ')}) — والجلسة دي ${want.minutes} دقيقة`
+        `الساعة ${formatTime(full.slot)} فاضل فيها ${freeMinutes(used)} دقيقة بس (${who.join('، ')}) — والجلسة دي ${want.minutes} دقيقة`
       )
     }
     try {
@@ -183,13 +186,15 @@ export async function saveBooking(input: BookingInput): Promise<string> {
       ensure(file && !file.deleted_at, 'ملف العميلة ده مش موجود أو اتأرشف — اختاريها تاني')
     }
     if (input.id) {
+      const moved = existing?.date !== input.date || existing?.time !== input.time
       const fresh = (await tx.get(ref)).data() as Reservation | undefined
       ensure(fresh && !fresh.deleted_at, 'الحجز ده اتمسح')
       ensure(
         fresh.status === 'pending' || fresh.status === 'confirmed',
         'حالة الحجز اتغيرت من شاشة تانية — حدّثي الصفحة'
       )
-      tx.update(ref, fields)
+      // «وصلت» was about the hour she had, not the one she's moved to
+      tx.update(ref, moved && fresh.arrived_at ? { ...fields, arrived_at: null } : fields)
       return { ...fresh, ...fields }
     }
     const data = {
@@ -249,9 +254,10 @@ export async function requestBooking(input: {
     const day = (await tx.get(dayRef)).data() ?? {}
     const used: Record<string, number> = { ...((day.used ?? {}) as Record<string, number>) }
     const taken = (day.taken ?? []) as string[]
-    const before = used[slot] ?? (taken.includes(slot) ? SLOT_MINUTES : 0)
-    ensure(fitsInSlot(before, minutes), 'المعاد ده اتحجز للتو — اختاري معاد تاني')
-    used[slot] = before + minutes
+    const before = (s: string) => used[s] ?? (taken.includes(s) ? SLOT_MINUTES : 0)
+    ensure(fitsAt(before, slot, minutes), 'المعاد ده اتحجز للتو — اختاري معاد تاني')
+    const held = hoursHeld(slot, minutes)
+    for (const h of held) used[h.slot] = before(h.slot) + h.minutes
 
     tx.set(ref, {
       client_id: null,
@@ -276,7 +282,7 @@ export async function requestBooking(input: {
     })
     tx.set(dayRef, {
       used,
-      taken: [...new Set([...taken, ...(used[slot] >= SLOT_MINUTES ? [slot] : [])])].sort(),
+      taken: [...new Set([...taken, ...held.map(h => h.slot).filter(s => used[s] >= SLOT_MINUTES)])].sort(),
     })
   })
 }
@@ -353,6 +359,7 @@ export async function setReservationStatus(input: {
   }
   const patch = {
     status: input.to,
+    arrived_at: null,
     cancel_reason: input.to === 'cancelled' ? (input.reason ?? '').trim().slice(0, 200) : '',
   }
   const words = { confirmed: 'إرجاع', cancelled: 'إلغاء', no_show: 'تسجيل عدم حضور' }
@@ -385,6 +392,21 @@ export async function setReservationStatus(input: {
     auditTx(tx, actor, entry(fresh))
   })
   await refreshDay(services, r.date)
+}
+
+/** She's in the waiting room — or that was pressed by mistake. */
+export async function setArrived(id: string, arrived: boolean, actorIn?: Actor | null) {
+  requireActor(actorIn)
+  const ref = doc(db, 'reservations', id)
+  await runTransaction(db, async tx => {
+    const r = (await tx.get(ref)).data() as Reservation | undefined
+    ensure(r && !r.deleted_at, 'الحجز ده مش موجود أو اتمسح')
+    ensure(r.status === 'confirmed', 'حالة الحجز اتغيرت من شاشة تانية — حدّثي الصفحة')
+    ensure(!arrived || r.date === todayISO(), 'الوصول بيتسجل في يوم الحجز بس')
+    // Two desks pressing it must not move the time she really came in.
+    if (!!r.arrived_at === arrived) return
+    tx.update(ref, { arrived_at: arrived ? now() : null })
+  })
 }
 
 /** Hides a booking for good. Refused while there is money or a session on it. */

@@ -1,21 +1,27 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { getAdmins, getServices } from '../../services/firestore'
+import { getTreatmentsByClient } from '../../services/clinical'
 import { getClientPackages } from '../../services/packages'
 import {
   closeSession, createPayment, refundReservation, reopenSession,
 } from '../../services/payments'
 import type { ReceiptSource } from '../../services/receipts'
 import { useAuth } from '../../context/AuthContext'
+import { useBasePath } from '../../hooks/useBasePath'
 import { messageFor, useLoader } from '../../hooks/useLoader'
+import { bookingLink } from '../desk/bookingLink'
+import { useConfirm } from '../ui/ConfirmDialog'
 import Modal from '../ui/Modal'
 import { LoadingBlock } from '../ui/Feedback'
 import { Button, Field, Input, Select, Textarea } from '../ui/Form'
-import { ChoiceCard, MethodPicker, MoneyInput, Notice, Summary } from '../money/fields'
+import { ChoiceCard, MethodPicker, MoneyInput, Notice, PICK_METHOD, Summary } from '../money/fields'
 import { ReceiptPanel } from '../money/Receipt'
 import { stageOf } from '../money/ledger'
 import { asBranch, branchOfReservation } from '../../utils/branches'
-import { formatDateShort, formatMoney, formatTime, toNumber } from '../../utils/formatters'
+import { addDaysISO } from '../../utils/deskQueues'
+import { formatDateShort, formatMoney, formatTime, toNumber, todayISO } from '../../utils/formatters'
 import { coversService, packageBlocker, sessionsLeft } from '../../utils/packages'
 import { dueOf, isPriced, priceOf } from '../../utils/pricing'
 import { fixedPrice } from '../../utils/services'
@@ -35,6 +41,8 @@ interface Saved {
   message: string
   /** Left out when there is nothing to print. */
   receipt?: ReceiptSource
+  /** Set when a session was just closed: the moment to book her next one. */
+  next?: { date?: string }
 }
 
 /** Runs one save: locks the sheet, then shows the receipt or the refusal. */
@@ -44,6 +52,8 @@ interface PanelProps {
   r: Reservation
   save: Save
   saving: boolean
+  /** Asks before going on. The sheet stays put until it's answered. */
+  ask: ReturnType<typeof useConfirm>['confirm']
   onBack: () => void
 }
 
@@ -67,7 +77,9 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
   const { role } = useAuth()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState<{ message: string; receipt: ReceiptSource } | null>(null)
+  const [saved, setSaved] = useState<{ message: string; receipt: ReceiptSource; next?: Saved['next'] } | null>(null)
+  const navigate = useNavigate()
+  const base = useBasePath()
 
   const isPartner = role === 'admin' || role === 'super_admin'
   const stage = stageOf(r, role)
@@ -76,8 +88,8 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
     setError(null)
     setSaving(true)
     try {
-      const { message, receipt } = await work()
-      if (receipt) return setSaved({ message, receipt })
+      const { message, receipt, next } = await work()
+      if (receipt) return setSaved({ message, receipt, next })
       toast.success(message)
       onSaved()
     } catch (err) {
@@ -87,19 +99,43 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
     }
   }
 
+  // Escape reaches this sheet too while the question above it is open.
+  const { confirm, dialog } = useConfirm()
+  const asking = useRef(false)
+  const ask: PanelProps['ask'] = async options => {
+    asking.current = true
+    const ok = await confirm(options)
+    setTimeout(() => { asking.current = false })
+    return ok
+  }
+
   /** Once something is saved, any way out must refresh the screen behind. */
   function close() {
-    if (saving) return
+    if (saving || asking.current) return
     if (saved) onSaved()
     else onClose()
   }
 
-  const panel: PanelProps = { r, save, saving, onBack: close }
+  function bookNext() {
+    onSaved()
+    navigate(bookingLink(base, {
+      clientId: r.client_id, serviceId: r.service_id, branch: branchOfReservation(r), date: saved?.next?.date,
+    }))
+  }
+
+  const panel: PanelProps = { r, save, saving, ask, onBack: close }
 
   return (
+    <>
     <Modal open onClose={close} title={titleFor(r)} width="max-w-lg">
       {saved ? (
-        <ReceiptPanel source={saved.receipt} message={saved.message} onDone={close} />
+        <ReceiptPanel source={saved.receipt} message={saved.message} onDone={close}
+          extra={saved.next && (
+            <Button type="button" className="w-full" onClick={bookNext}>
+              📅 احجزي الجلسة الجاية{saved.next.date ? ` — ${formatDateShort(saved.next.date)}` : ''}
+            </Button>
+          )}
+        />
       ) : (
         <div className="space-y-5">
           <p className="text-xs text-gray-500 rounded-xl p-3" style={{ backgroundColor: C.bg }}>
@@ -142,6 +178,8 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
         </div>
       )}
     </Modal>
+    {dialog}
+    </>
   )
 }
 
@@ -218,13 +256,20 @@ function PerformerField({ performer: p, error }: { performer: ReturnType<typeof 
 
 // ─── Closing ─────────────────────────────────────────────────────────────────
 
-function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?: Service | null }) {
+function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { service?: Service | null }) {
   const { userProfile } = useAuth()
   const performer = usePerformer(r)
+  const isLaser = branchOfReservation(r) === 'laser'
   const cover = useLoader(async () => {
-    const [packages, services] = await Promise.all([getClientPackages(r.client_id), getServices()])
-    return { packages, services }
+    const [packages, services, sheets] = await Promise.all([
+      getClientPackages(r.client_id), getServices(),
+      // Only a reminder hangs on these, so a failure must not stop the closing.
+      isLaser ? getTreatmentsByClient(r.client_id).catch(() => null) : null,
+    ])
+    return { packages, services, sheets }
   }, [r.client_id])
+  const sheet = cover.data?.sheets?.find(t => t.reservation_id === r.id)
+  const sheetMissing = !!cover.data?.sheets && !sheet
 
   /** Null until she chooses: a package that covers the session is the default. */
   const [choice, setChoice] = useState<string | null>(null)
@@ -235,7 +280,7 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
   const [discountText, setDiscountText] = useState('')
   const [reason, setReason] = useState('')
   const [amountText, setAmountText] = useState<string | null>(null)
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [note, setNote] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
@@ -290,7 +335,7 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
   /** Any change to the price puts the amount back to "everything owed". */
   const repriced = (set: (v: string) => void) => (v: string) => { set(v); setAmountText(null); setErrors({}) }
 
-  function submit() {
+  async function submit() {
     const next: Record<string, string> = {}
     if (!performer.value) next.performer = 'اختاري مين عمل الجلسة'
     if (!pkg) {
@@ -303,16 +348,24 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
       }
       if (amountValue && !amountValue.ok) next.amount = amountValue.error
       else if (paying > remaining) next.amount = `المبلغ أكبر من المطلوب (${formatMoney(remaining)})`
+      if (paying > 0 && !method) next.method = PICK_METHOD
     }
     setErrors(next)
     if (Object.keys(next).length > 0) return
+    if (sheetMissing && !await ask({
+      title: 'شيت الليزر لسه ما اتسجلش',
+      message: 'لو قفلتي من غيره، إعدادات الجلسة مش هتبقى في ملفها وعداد الجهاز مش هيتحرك. تقدري تسجليه بعدين من «يوم العيادة».',
+      confirmLabel: 'اقفلي من غير شيت',
+    })) return
 
+    // The sheet says when she's due back; a date already gone by helps nobody.
+    const due = sheet?.next_session_days ? addDaysISO(r.date, sheet.next_session_days) : ''
     save(async () => {
       await closeSession({
         reservationId: r.id,
         total, discount, discountReason: reason,
         packageId: pkg?.id ?? null, services,
-        payment: !pkg && paying > 0 ? { amount: paying, method, note } : null,
+        payment: !pkg && paying > 0 && method ? { amount: paying, method, note } : null,
         performedBy: performer.value,
         actor: userProfile,
       })
@@ -323,12 +376,16 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
             ? left > 0 ? `اتسجل ${formatMoney(paying)} — فاضل ${formatMoney(left)}` : 'الجلسة اتقفلت والمبلغ اتحصّل بالكامل'
             : left > 0 ? `الجلسة اتقفلت — المطلوب ${formatMoney(left)}` : 'الجلسة اتقفلت',
         receipt: { reservationId: r.id, show: !pkg && paying > 0 ? 'last' : 'statement' },
+        next: { date: due > todayISO() ? due : undefined },
       }
     })
   }
 
   return (
     <div className="space-y-5">
+      {sheetMissing && (
+        <Notice tone="warn">شيت الليزر بتاع الجلسة دي لسه ما اتسجلش — الأحسن يتسجل قبل الإنهاء.</Notice>
+      )}
       {!cover.data && <Notice tone="warn">بتحاسبيها من غير ما الباكدجات تتراجع.</Notice>}
       {usable.length > 0 && alreadyPaid > 0 && (
         <Notice tone="warn">
@@ -411,7 +468,9 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
               </Button>
             </div>
           </Field>
-          {paying > 0 && <PaymentDetails {...{ method, setMethod, note, setNote }} />}
+          {paying > 0 && (
+            <PaymentDetails {...{ method, note, setNote }} error={errors.method} setMethod={m => { setMethod(m); setErrors({}) }} />
+          )}
 
           <Summary rows={[
             ...(hasList ? [{ label: 'سعر الجلسة', value: formatMoney(listed) }] : []),
@@ -433,15 +492,16 @@ function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?
   )
 }
 
-function PaymentDetails({ method, setMethod, note, setNote }: {
-  method: PaymentMethod
+function PaymentDetails({ method, setMethod, note, setNote, error }: {
+  method: PaymentMethod | null
+  error?: string
   setMethod: (m: PaymentMethod) => void
   note: string
   setNote: (v: string) => void
 }) {
   return (
     <>
-      <MethodPicker value={method} onChange={setMethod} />
+      <MethodPicker value={method} onChange={setMethod} error={error} />
       <Textarea
         value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={500}
         aria-label="ملاحظة على الدفعة" placeholder="ملاحظة على الدفعة (اختياري)"
@@ -457,9 +517,10 @@ function CollectForm({ r, save, saving, onBack, listPrice = 0 }: PanelProps & { 
   const { userProfile } = useAuth()
   const due = isPriced(r) ? dueOf(r) : null
   const [amount, setAmount] = useState(due ? String(due) : '')
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [note, setNote] = useState('')
   const [error, setError] = useState<string>()
+  const [methodError, setMethodError] = useState<string>()
 
   const value = parseAmount(amount)
   const paying = value.ok ? value.value : 0
@@ -470,6 +531,7 @@ function CollectForm({ r, save, saving, onBack, listPrice = 0 }: PanelProps & { 
     if (due === null && listPrice > 0 && roundMoney(toNumber(r.paid_amount) + value.value) > listPrice) {
       return setError(`العربون مينفعش يعدّي سعر الخدمة (${formatMoney(listPrice)})`)
     }
+    if (!method) return setMethodError(PICK_METHOD)
     save(async () => ({
       receipt: {
         paymentId: await createPayment({
@@ -488,7 +550,10 @@ function CollectForm({ r, save, saving, onBack, listPrice = 0 }: PanelProps & { 
           onChange={v => { setAmount(v); setError(undefined) }}
         />
       </Field>
-      <PaymentDetails {...{ method, setMethod, note, setNote }} />
+      <PaymentDetails
+        {...{ method, note, setNote }} error={methodError}
+        setMethod={m => { setMethod(m); setMethodError(undefined) }}
+      />
       <Summary rows={due === null
         ? [
           { label: 'اتدفع قبل كده', value: formatMoney(r.paid_amount) },
@@ -619,7 +684,7 @@ function RefundForm({ r, save, saving, onBack }: PanelProps) {
   const { userProfile } = useAuth()
   const paid = toNumber(r.paid_amount)
   const [amount, setAmount] = useState('')
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [reason, setReason] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const value = parseAmount(amount, 'مبلغ الاسترداد')
@@ -629,8 +694,9 @@ function RefundForm({ r, save, saving, onBack }: PanelProps) {
     if (!value.ok) next.amount = value.error
     else if (value.value > paid) next.amount = `مينفعش ترجّعي أكتر من اللي اتدفع (${formatMoney(paid)})`
     if (reason.trim().length < 3) next.reason = 'اكتبي سبب الاسترداد'
+    if (!method) next.method = PICK_METHOD
     setErrors(next)
-    if (!value.ok || Object.keys(next).length > 0) return
+    if (!value.ok || !method || Object.keys(next).length > 0) return
     save(async () => {
       await refundReservation({
         reservationId: r.id, amount: value.value, method, reason, actor: userProfile,
@@ -651,7 +717,7 @@ function RefundForm({ r, save, saving, onBack }: PanelProps) {
       <Field label="المبلغ اللي هيرجع (جنيه)" required error={errors.amount} hint={`اتدفع ${formatMoney(paid)}`}>
         <MoneyInput autoFocus label="مبلغ الاسترداد" value={amount} invalid={!!errors.amount} onChange={v => { setAmount(v); setErrors({}) }} />
       </Field>
-      <MethodPicker value={method} onChange={setMethod} />
+      <MethodPicker value={method} error={errors.method} onChange={m => { setMethod(m); setErrors({}) }} />
       <ReasonField label="سبب الاسترداد" value={reason} error={errors.reason} onChange={v => { setReason(v); setErrors({}) }} />
       <Actions danger label={value.ok ? `ترجيع ${formatMoney(value.value)}` : 'ترجيع'} saving={saving} onSubmit={submit} onBack={onBack} />
     </div>

@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { getClientCount, getExpenses, getPayments, getReservations } from '../../services/firestore'
+import { getContactRequests } from '../../services/contactRequests'
 import { getDevices } from '../../services/devices'
 import { getInventory } from '../../services/inventory'
 import { getDueFollowUps, getExpiringPackages, getUnsettledPackages } from '../../services/insights'
@@ -34,7 +35,7 @@ async function loadExtras() {
       return null
     }
   }
-  const [unsettled, owingPackages, expiringPackages, followUps, devices, stock, clients] = await Promise.all([
+  const [unsettled, owingPackages, expiringPackages, followUps, devices, stock, clients, contacts] = await Promise.all([
     // Asked by payment status, not by date: a debt from last spring is still one.
     attempt('الحجوزات المفتوحة والمديونيات', () => getReservations({ unsettled: true })),
     attempt('مديونيات الباكدجات', getUnsettledPackages),
@@ -43,8 +44,9 @@ async function loadExtras() {
     attempt('الأجهزة', getDevices),
     attempt('المخزون', getInventory),
     attempt('عدد العميلات', getClientCount),
+    attempt('رسايل الموقع', getContactRequests),
   ])
-  return { unsettled, owingPackages, expiringPackages, followUps, devices, stock, clients, failed }
+  return { unsettled, owingPackages, expiringPackages, followUps, devices, stock, clients, contacts, failed }
 }
 
 const QUICK = [

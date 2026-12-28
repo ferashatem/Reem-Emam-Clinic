@@ -17,7 +17,7 @@ import { BRANCHES, BRANCH_INFO, reservationsOfBranch } from '../../utils/branche
 import { WEEKDAYS, closedReason } from '../../utils/closedDays'
 import { formatDateAr, formatDateShort, formatTime, todayISO } from '../../utils/formatters'
 import { sessionMinutes } from '../../utils/services'
-import { CLINIC_SLOTS, freeMinutes, slotOf, slotUsage } from '../../utils/slots'
+import { CLINIC_SLOTS, freeMinutes, hoursHeld, minutesOf, slotOf, slotUsage } from '../../utils/slots'
 import { C } from '../../theme'
 import type { Branch, Reservation, ReservationStatus } from '../../types'
 
@@ -44,6 +44,8 @@ function rowOf(time: string): string {
 
 interface Hour {
   bookings: Reservation[]
+  /** A longer session that started earlier and is still running in this hour. */
+  running: Reservation[]
   free: number
 }
 
@@ -76,12 +78,16 @@ export default function Timetable() {
     for (const date of days) {
       const usage = slotUsage(mine, date, null, r => sessionMinutes(byId.get(r.service_id), services))
       for (const slot of CLINIC_SLOTS) {
-        out.set(`${date} ${slot}`, { bookings: [], free: freeMinutes(usage.get(slot) ?? 0) })
+        out.set(`${date} ${slot}`, { bookings: [], running: [], free: freeMinutes(usage.get(slot) ?? 0) })
       }
     }
     // A cancelled booking has no place on the wall; a no-show stays, faded.
     for (const r of mine) {
-      if (r.status !== 'cancelled') out.get(`${r.date} ${rowOf(r.time)}`)?.bookings.push(r)
+      if (r.status === 'cancelled') continue
+      out.get(`${r.date} ${rowOf(r.time)}`)?.bookings.push(r)
+      if (r.status === 'no_show') continue
+      const minutes = minutesOf(r, sessionMinutes(byId.get(r.service_id), services))
+      for (const h of hoursHeld(rowOf(r.time), minutes).slice(1)) out.get(`${r.date} ${h.slot}`)?.running.push(r)
     }
     for (const hour of out.values()) hour.bookings.sort((a, b) => a.time.localeCompare(b.time))
     return out
@@ -98,6 +104,15 @@ export default function Timetable() {
     const book = () => navigate(bookingLink(base, { date, time: slot, branch }))
     return (
       <div className="flex flex-col gap-1 min-h-11 h-full">
+        {hour.running.map(r => (
+          <button
+            key={`${r.id}-on`} type="button" onClick={() => setOpen(r)}
+            className="w-full text-start rounded-lg px-2 py-1.5 text-xs leading-tight opacity-70 border border-dashed"
+            style={{ backgroundColor: STATUS[r.status]?.bg, color: STATUS[r.status]?.color, borderColor: 'currentColor' }}
+          >
+            ↑ لسه مع {r.client_name || 'بدون اسم'}
+          </button>
+        ))}
         {hour.bookings.map(r => (
           <button
             key={r.id}

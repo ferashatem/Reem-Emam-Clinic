@@ -146,10 +146,10 @@ describe('the public form', () => {
     client_name: 'زائرة', client_phone: '+201223456789', service_id: 'laser', date: day, time: '10:00',
     duration_minutes: 30, notes: '', ...over,
   })
-  const send = (over = {}, used: Record<string, number> | null = { '10:00': 30 }) => {
+  const send = (over = {}, used: Record<string, number> | null = { '10:00': 30 }, id = 'x') => {
     const db = visitor()
     const b = writeBatch(db)
-    b.set(doc(db, 'reservations/x'), request(over))
+    b.set(doc(db, `reservations/${id}`), request(over))
     if (used) b.set(doc(db, `availability/${day}`), { used, taken: [] })
     return b.commit()
   }
@@ -163,6 +163,17 @@ describe('the public form', () => {
     await assertFails(send({ price_at_booking: 1 }))
     await assertFails(send({ time: '03:00' }, { '03:00': 30 }))
     await assertFails(send({ client_name: 'x'.repeat(200) }))
+  })
+  it('a long session must claim each of its hours, all of them free', async () => {
+    const both = { '10:00': 60, '11:00': 60 }
+    await assertFails(send({ duration_minutes: 90 }, { '10:00': 60 }))
+    await assertFails(send({ duration_minutes: 90 }, { '10:00': 60, '11:00': 30 }))
+    await assertFails(send({ duration_minutes: 150 }, both))
+    await assertFails(send({ duration_minutes: 240 }, { ...both, '12:00': 60 }))
+    await assertFails(send({ duration_minutes: 90, time: '20:00' }, { '20:00': 60 }))
+    await assertSucceeds(send({ duration_minutes: 90 }, both))
+    await assertFails(send({ duration_minutes: 90, time: '09:00' }, { '09:00': 60, ...both }, 'y'))
+    await assertSucceeds(send({ duration_minutes: 150, time: '12:00' }, { ...both, '12:00': 60, '13:00': 60, '14:00': 60 }, 'z'))
   })
 })
 

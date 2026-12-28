@@ -244,7 +244,7 @@ describe('the catalogue', () => {
   const NEW = { name: 'بيكو', duration_minutes: 30, price: 800, branch: 'laser' as const }
   beforeEach(() => login('owner'))
 
-  it.each([[4], [61], [12.5], ['abc']])('refuses %s minutes', async bad => {
+  it.each([[4], [181], [12.5], ['abc']])('refuses %s minutes', async bad => {
     await expect(saveService(null, { ...NEW, duration_minutes: bad })).rejects.toThrow(/مدة/)
   })
 
@@ -262,7 +262,7 @@ describe('the catalogue', () => {
     await saveService('laser', { name: 'ليزر', duration_minutes: 30, price: 500, branch: 'consult' })
     expect(await peek('services/candela')).toMatchObject({ branch: 'consult' })
     await deleteService('laser')
-    expect((await getServices()).map(s => s.id).sort()).toEqual(['consult', 'hour'])
+    expect((await getServices()).map(s => s.id).sort()).toEqual(['consult', 'hour', 'long'])
   })
 
   it('will not delete what is in use without the numbers being seen, or if they grew', async () => {

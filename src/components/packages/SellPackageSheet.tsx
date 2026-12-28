@@ -7,7 +7,7 @@ import Modal from '../ui/Modal'
 import { ErrorState, LoadingBlock } from '../ui/Feedback'
 import { Button, Field, Input, Textarea } from '../ui/Form'
 import { BranchPill } from '../ui/Pills'
-import { MethodPicker, MoneyInput, Notice, Summary } from '../money/fields'
+import { MethodPicker, MoneyInput, Notice, PICK_METHOD, Summary } from '../money/fields'
 import { ReceiptPanel } from '../money/Receipt'
 import type { ReceiptSource } from '../../services/receipts'
 import { formatMoney } from '../../utils/formatters'
@@ -44,9 +44,9 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
   const [chosenId, setChosenId] = useState(templateId ?? '')
   const [priceText, setPriceText] = useState<string | null>(null)
   const [amountText, setAmountText] = useState<string | null>(null)
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
   const [note, setNote] = useState('')
-  const [errors, setErrors] = useState<{ client?: string; template?: string; price?: string; amount?: string; form?: string }>({})
+  const [errors, setErrors] = useState<{ client?: string; template?: string; price?: string; amount?: string; method?: string; form?: string }>({})
   const [saving, setSaving] = useState(false)
   const [sold, setSold] = useState<{ id: string; source: ReceiptSource } | null>(null)
 
@@ -76,6 +76,7 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
     if (template && !priceValue.ok) next.price = priceValue.error
     if (amountValue && !amountValue.ok) next.amount = amountValue.error
     else if (priceValue.ok && paying > total) next.amount = `المبلغ أكبر من السعر (${formatMoney(total)})`
+    if (paying > 0 && !method) next.method = PICK_METHOD
     setErrors(next)
     if (Object.keys(next).length > 0 || !client || !template) return
 
@@ -83,7 +84,7 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
     try {
       const id = await sellPackage({
         client, template, price: total,
-        payment: paying > 0 ? { amount: paying, method, note } : null,
+        payment: paying > 0 && method ? { amount: paying, method, note } : null,
         actor: userProfile,
       })
       setSold({ id, source: { packageId: id, show: paying > 0 ? 'last' : 'statement' } })
@@ -175,7 +176,7 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
               </Field>
               {paying > 0 && (
                 <>
-                  <MethodPicker value={method} onChange={setMethod} />
+                  <MethodPicker value={method} error={errors.method} onChange={m => { setMethod(m); setErrors({}) }} />
                   <Textarea
                     value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={500}
                     aria-label="ملاحظة على الدفعة" placeholder="ملاحظة على الدفعة (اختياري)"
