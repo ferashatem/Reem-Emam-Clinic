@@ -7,7 +7,7 @@ import { db } from './firebase'
 import { auditTx, bySeconds, ensure, live, must, now, requireActor, runTransaction } from './core'
 import type { Actor } from './core'
 import { closingId } from './payments'
-import { formatMoney, monthKey, todayISO } from '../utils/formatters'
+import { daysAgo, formatMoney, monthKey, todayISO } from '../utils/formatters'
 import { asBranch, branchName, branchOfReservation } from '../utils/branches'
 import { isISODate, normalizePhone, parseAmount, validateEgyptianPhone } from '../utils/validators'
 import type {
@@ -131,8 +131,37 @@ export async function createClient(input: DocumentData) {
   })
 }
 
-export async function updateClient(id: string, data: Partial<DocumentData>) {
-  return updateDoc(doc(db, 'clients', id), await checkClient(data, id))
+/** Bookings this recent still get a message: thanks, a review, «محضرتيش». */
+const COPIES_FROM_DAYS = 60
+
+/**
+ * Her name and number are copied onto each booking and follow-up, and that copy
+ * is what a WhatsApp message goes to. So a corrected number is carried to every
+ * one still in use. Returns how many could not be brought along.
+ */
+export async function updateClient(id: string, input: Partial<DocumentData>): Promise<number> {
+  const data = await checkClient(input, id)
+  await updateDoc(doc(db, 'clients', id), data)
+
+  const copy: DocumentData = {}
+  if ('name' in data) copy.client_name = data.name
+  if ('phone' in data) copy.client_phone = data.phone
+  const keys = Object.keys(copy)
+  if (keys.length === 0) return 0
+
+  const mine = (name: string) => getDocs(query(collection(db, name), where('client_id', '==', id)))
+  const [bookings, followUps] = await Promise.all([mine('reservations'), mine('follow_ups')])
+  const recent = daysAgo(COPIES_FROM_DAYS)
+  const stale = [
+    ...bookings.docs.filter(d => {
+      const r = d.data()
+      return r.deleted_at == null && (['pending', 'confirmed'].includes(r.status) || (r.date ?? '') >= recent)
+    }),
+    ...followUps.docs.filter(d => d.data().status === 'open'),
+  ].filter(d => keys.some(k => d.data()[k] !== copy[k]))
+  // One at a time on purpose: an old booking the rules refuse must not undo the rest.
+  const done = await Promise.allSettled(stale.map(d => updateDoc(d.ref, copy)))
+  return done.filter(r => r.status === 'rejected').length
 }
 
 // ─── Reservations ────────────────────────────────────────────────────────────
@@ -367,6 +396,12 @@ export async function updateExpense(id: string, input: Partial<DocumentData>, ac
   const before = (await getDoc(ref)).data() as Expense | undefined
   ensure(before && !before.deleted_at, 'المصروف ده مش موجود')
   const data = checkExpense(input)
+  ensure(
+    !before.cash_closing_id || (
+      (data.amount ?? before.amount) === before.amount && (data.date ?? before.date) === before.date &&
+      asBranch(data.branch ?? before.branch) === asBranch(before.branch)),
+    'المبلغ ده جاي من تقفيل الدرج — صححيه من «تقفيل الدرج»'
+  )
   await assertOpen(before.date, asBranch(before.branch))
   if (data.date) await assertOpen(data.date, asBranch(data.branch ?? before.branch))
   return runTransaction(db, async tx => {

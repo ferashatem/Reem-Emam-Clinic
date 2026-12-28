@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bookingLink, readBookingLink } from '../../src/components/desk/bookingLink'
 import { bookingWarnings, checkBookingForm, offeredServices } from '../../src/components/desk/bookingRules'
+import { helpFor } from '../../src/components/layout/help'
 import type { BookingValues } from '../../src/components/desk/bookingRules'
 import {
   maxPublicDate, publicDateProblem, publicNameProblem, publicPhoneProblem,
@@ -215,5 +216,15 @@ describe('the website form', () => {
     expect(publicDateProblem('2026-08-14', null)).toBeNull()
     expect([publicNameProblem(' س '), publicNameProblem('س'.repeat(81)), publicNameProblem('سارة')]).toEqual(['missing', 'long', null])
     expect([publicPhoneProblem(' '), publicPhoneProblem('12'), publicPhoneProblem('٠١٠١٢٣٤٥٦٧٨')]).toEqual(['missing', 'invalid', null])
+  })
+})
+
+describe('help for the screen she is on', () => {
+  it('tells the desk about her own client search, and shares the rest', () => {
+    expect(helpFor('/staff/patients')?.steps[0]).toMatch(/اتصلت/)
+    expect(helpFor('/staff/patients/abc')?.title).toBe('العميلات')
+    expect(helpFor('/admin/patients')?.steps.join()).toMatch(/الموافقات/)
+    expect(helpFor('/staff/cash')).toBe(helpFor('/admin/cash'))
+    expect(helpFor('/staff/nowhere')).toBeNull()
   })
 })

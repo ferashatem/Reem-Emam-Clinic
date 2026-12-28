@@ -76,7 +76,7 @@ function arabicAuthError(err: unknown): unknown {
 // ─── The team ────────────────────────────────────────────────────────────────
 
 const ROLE_NAMES: Record<Role, string> = {
-  super_admin: 'مدير عام', admin: 'دكتورة / شريكة', staff: 'أسيستانت',
+  super_admin: 'مدير عام', admin: 'شريكة', staff: 'استقبال',
 }
 
 export interface MemberInput {

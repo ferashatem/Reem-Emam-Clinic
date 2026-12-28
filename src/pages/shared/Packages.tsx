@@ -207,7 +207,7 @@ export default function Packages() {
           {offers.length === 0 ? (
             <EmptyState
               icon="🏷️" title="مفيش عروض"
-              description={isPartner ? 'ضيفي عرض عشان الاستقبال يقدر يبيعه' : 'المديرة لسه مضافتش عروض'}
+              description={isPartner ? 'ضيفي عرض عشان الاستقبال يقدر يبيعه' : 'الشريكة لسه مضافتش عروض'}
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

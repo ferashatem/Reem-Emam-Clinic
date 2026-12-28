@@ -87,7 +87,7 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="space-y-5">
             <div>
               <h2 className="text-xl font-semibold mb-1" style={{ color: C.text }}>تسجيل الدخول</h2>
-              <p className="text-sm text-gray-500">للدكاترة والأسيستانت بس</p>
+              <p className="text-sm text-gray-500">لفريق العيادة بس</p>
             </div>
 
             <div>

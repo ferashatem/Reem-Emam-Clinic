@@ -450,8 +450,20 @@ service cloud.firestore {
           isShortString(d.title, 120) && isDate(d.date) && d.month == d.date[0:7];
       }
 
+      // The desk's only way in: what she paid out of the drawer, written with
+      // the day's first count and for exactly the amount that count names.
+      function paidFromDrawer() {
+        let d = request.resource.data;
+        let closingId = d.branch == 'consult' ? d.date + '_consult' : d.date;
+        let path = /databases/$(database)/documents/cash_closings/$(closingId);
+        return isStaff() && signedBy('created_by') && isBranch(d.branch) &&
+          expenseId == 'cash_' + closingId && d.cash_closing_id == closingId &&
+          d.category == 'other' && d.deleted_at == null &&
+          !exists(path) && same(getAfter(path).data.expense_out, d.amount);
+      }
+
       allow read: if isAdminOrSuperAdmin();
-      allow create: if isAdminOrSuperAdmin() && validExpense() &&
+      allow create: if (isAdminOrSuperAdmin() || paidFromDrawer()) && validExpense() &&
         monthOpen(request.resource.data.get('branch', 'laser'), request.resource.data.month);
       allow update: if isAdminOrSuperAdmin() && validExpense() &&
         monthOpen(resource.data.get('branch', 'laser'), resource.data.date[0:7]) &&
@@ -482,7 +494,14 @@ service cloud.firestore {
           same(d.difference, d.counted_cash - (d.opening_cash + d.system_cash - d.cash_out));
       }
 
-      allow create: if isTeam() && signedBy('closed_by') && addsUp();
+      // Money spent out of the drawer is in the expenses, or the count is refused.
+      function spendingIsBooked() {
+        let out = request.resource.data.get('expense_out', 0);
+        return out == 0 || (isMoney(out) && out <= request.resource.data.cash_out + 0.01 &&
+          same(getAfter(/databases/$(database)/documents/expenses/$('cash_' + id)).data.amount, out));
+      }
+
+      allow create: if isTeam() && signedBy('closed_by') && addsUp() && spendingIsBooked();
       // A count, once handed in, is only corrected by a partner — who signs
       // beside the original, never over it.
       allow update: if isAdminOrSuperAdmin() && signedBy('corrected_by') && addsUp() &&

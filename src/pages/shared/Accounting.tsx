@@ -704,7 +704,10 @@ export default function Accounting() {
                 ))}
               </Select>
             </Field>
-            <Field label="المبلغ (جنيه)" required error={errors.amount?.message}>
+            <Field
+              label="المبلغ (جنيه)" required error={errors.amount?.message}
+              hint={editTarget?.cash_closing_id ? 'مدفوع من الدرج — المبلغ والتاريخ بيتصححوا من «تقفيل الدرج»' : undefined}
+            >
               <Controller
                 control={control}
                 name="amount"

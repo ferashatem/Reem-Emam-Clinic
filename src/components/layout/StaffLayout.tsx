@@ -9,6 +9,7 @@ import type { NavItem } from './AppShell'
 const links: NavItem[] = [
   { to: '/staff/clinic-day', label: 'يوم العيادة', icon: '🩺' },
   { to: '/staff/reservations', label: 'الحجوزات', icon: '📅' },
+  { to: '/staff/patients', label: 'العميلات', icon: '👤' },
   { to: '/staff/follow-ups', label: 'المتابعة', icon: '💬' },
   { to: '/staff/packages', label: 'الباكدجات', icon: '🎁' },
   { to: '/staff/cash', label: 'تقفيل الدرج', icon: '🧾' },
@@ -16,5 +17,5 @@ const links: NavItem[] = [
 ]
 
 export default function StaffLayout() {
-  return <AppShell roleLabel="الأسيستانت" links={links} />
+  return <AppShell roleLabel="الاستقبال" links={links} />
 }

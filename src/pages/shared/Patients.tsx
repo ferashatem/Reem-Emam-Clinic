@@ -141,7 +141,7 @@ export default function Patients() {
   const columns: Column<PatientRow>[] = [
     {
       id: 'name',
-      label: 'المريضة',
+      label: 'العميلة',
       sortValue: r => r.client.name ?? '',
       render: ({ client: c, alert }) => (
         <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
@@ -256,9 +256,9 @@ export default function Patients() {
   return (
     <div dir="rtl" className="h-full min-h-0 flex flex-col">
       <PageHeader
-        title="المرضى"
-        subtitle={`${rows.length} ملف مريضة`}
-        action={<Button onClick={() => setForm({ client: null })}>+ مريضة جديدة</Button>}
+        title="العميلات"
+        subtitle={`${rows.length} ملف عميلة`}
+        action={<Button onClick={() => setForm({ client: null })}>+ عميلة جديدة</Button>}
       />
 
       {error ? (
@@ -276,8 +276,8 @@ export default function Patients() {
             empty={
               <EmptyState
                 icon={filtering ? '🔍' : '👤'}
-                title={filtering ? 'مفيش نتائج' : 'مفيش مرضى مسجلين'}
-                description={filtering ? 'جربي بحث أو فلتر تاني' : 'ضيفي أول مريضة، أو هتتسجل لوحدها لما تأكدي حجز من الموقع'}
+                title={filtering ? 'مفيش نتائج' : 'مفيش عميلات مسجلين'}
+                description={filtering ? 'جربي بحث أو فلتر تاني' : 'ضيفي أول عميلة، أو هتتسجل لوحدها لما تأكدي حجز من الموقع'}
               />
             }
           />

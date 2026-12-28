@@ -3,8 +3,9 @@ import { db } from './firebase'
 import { auditTx, ensure, must, now, requireActor, runTransaction } from './core'
 import type { Actor } from './core'
 import { getPayments } from './firestore'
+import { assertMonthOpen } from './payments'
 import { BRANCHES, asBranch, branchName } from '../utils/branches'
-import { formatMoney, todayISO } from '../utils/formatters'
+import { formatMoney, monthKey, todayISO } from '../utils/formatters'
 import { sumPayments } from '../utils/pricing'
 import { isISODate, parseNumber, roundMoney } from '../utils/validators'
 import type { Branch, CashClosing, Payment, Role } from '../types'
@@ -14,6 +15,11 @@ export type CashClosingRecord = CashClosing
 /** Same shape as a month's closing: the laser centre keeps the bare date. */
 export function cashClosingId(date: string, branch: Branch): string {
   return branch === 'laser' ? date : `${date}_${branch}`
+}
+
+/** The one expense a day's count can carry. Its id is what stops a second one. */
+export function drawerExpenseId(date: string, branch: Branch): string {
+  return `cash_${cashClosingId(date, branch)}`
 }
 
 /** One line's cash: what came in less what was handed back, in cash only. */
@@ -70,7 +76,8 @@ export async function getRecentCashClosings(branch: Branch): Promise<CashClosing
 }
 
 /**
- * Hands in the day's count. The system's side is worked out again here rather
+ * Hands in the day's count. What was spent out of the drawer goes into the
+ * expenses in the same write; what a partner took home is no expense. The system's side is worked out again here rather
  * than taken from the screen, and a second count is refused — only a partner
  * may correct one, on purpose (`correct`) and with a reason.
  */
@@ -78,7 +85,12 @@ export async function saveCashClosing(input: {
   date: string
   branch: Branch
   opening: number | string
-  cashOut: number | string
+  /** Spent out of the drawer. Lands in the expenses by itself. */
+  expenseOut?: number | string
+  /** What it was spent on. */
+  expenseNote?: string
+  /** Handed to a partner — still the clinic's money, so not an expense. */
+  handedOut?: number | string
   counted: number | string
   note?: string
   /** The system figure she was looking at; if it moved since, she looks again. */
@@ -92,7 +104,11 @@ export async function saveCashClosing(input: {
   ensure(date <= todayISO(), 'مينفعش تقفلي درج يوم لسه مجاش')
   ensure(BRANCHES.includes(branch), 'اختاري الفرع')
   const opening = must(parseNumber(input.opening, { label: 'رصيد أول اليوم' }))
-  const cashOut = must(parseNumber(String(input.cashOut ?? '').trim() || 0, { label: 'المسحوب من الدرج' }))
+  const expenseOut = must(parseNumber(String(input.expenseOut ?? '').trim() || 0, { label: 'المصاريف من الدرج' }))
+  const handedOut = must(parseNumber(String(input.handedOut ?? '').trim() || 0, { label: 'المبلغ اللي اتسلم للشريكة' }))
+  const cashOut = must(parseNumber(roundMoney(expenseOut + handedOut), { label: 'المسحوب من الدرج' }))
+  const expenseNote = expenseOut > 0 ? (input.expenseNote ?? '').trim().slice(0, 100) : ''
+  ensure(expenseOut === 0 || expenseNote.length >= 2, 'اكتبي المصاريف اتصرفت في إيه')
   const counted = must(parseNumber(input.counted, { label: 'المبلغ اللي اتعد' }))
   const note = (input.note ?? '').trim().slice(0, 500)
   const reason = input.correct?.reason.trim().slice(0, 200) ?? ''
@@ -108,38 +124,67 @@ export async function saveCashClosing(input: {
   ensure(difference === 0 || note.length >= 3, `في فرق ${formatMoney(Math.abs(difference))} — اكتبي سببه`)
 
   const ref = doc(db, 'cash_closings', cashClosingId(date, branch))
+  const expenseRef = doc(db, 'expenses', drawerExpenseId(date, branch))
+  const newExpense = {
+    title: `من الدرج: ${expenseNote}`, category: 'other', amount: expenseOut, branch,
+    date, month: monthKey(date), note: '', cash_closing_id: ref.id,
+    created_by: actor.uid, created_by_name: actor.name, created_at: now(), deleted_at: null,
+  }
+  const spent = expenseOut > 0 ? `، منها مصاريف ${formatMoney(expenseOut)} (${expenseNote})` : ''
+
   await runTransaction(db, async tx => {
     const role = (await tx.get(doc(db, 'users', actor.uid))).data()?.role as Role | undefined
     const snap = await tx.get(ref)
     const figures = {
       opening_cash: opening, system_cash: system, cash_out: cashOut,
+      expense_out: expenseOut, expense_note: expenseNote,
       counted_cash: counted, difference, note,
     }
     const outcome = difference === 0 ? 'مظبوط'
       : `${difference > 0 ? 'زيادة' : 'عجز'} ${formatMoney(Math.abs(difference))}`
 
     if (snap.exists()) {
-      ensure(role !== 'staff', 'الدرج ده اتقفل خلاص — المديرة بس تقدر تصححه')
+      ensure(role !== 'staff', 'الدرج ده اتقفل خلاص — الشريكة بس تقدر تصححه')
       ensure(input.correct, 'الدرج ده اتقفل خلاص — افتحي «تصحيح» لو محتاجة تعدليه')
       const before = toRecord(snap)
+      const spentBefore = before.expense_out ?? 0
+      const moneyMoved = spentBefore !== expenseOut
+      const renamed = expenseOut > 0 && (before.expense_note ?? '') !== expenseNote
+      if (moneyMoved || renamed) await assertMonthOpen(tx, date, branch)
+      if (spentBefore === 0 && expenseOut > 0) tx.set(expenseRef, newExpense)
+      else if (spentBefore > 0 && expenseOut === 0) tx.update(expenseRef, { deleted_at: now() })
+      // Her own title or category from «الحسابات» stays unless this changes it.
+      else if (moneyMoved || renamed) {
+        tx.update(expenseRef, { amount: expenseOut, ...(renamed && { title: newExpense.title }) })
+      }
       tx.update(ref, {
         ...figures, corrected_by: actor.uid, corrected_by_name: actor.name, corrected_at: now(),
       })
       auditTx(tx, actor, {
         action: 'cash.correct', entity: 'cash_closing', entity_id: ref.id,
-        summary: `تصحيح درج ${branchName(branch)} يوم ${date}: المعدود من ${formatMoney(before.counted_cash)} إلى ${formatMoney(counted)} (${outcome}) — ${reason}`,
+        summary: `تصحيح درج ${branchName(branch)} يوم ${date}: المعدود من ${formatMoney(before.counted_cash)} إلى ${formatMoney(counted)} (${outcome})${spent} — ${reason}`,
       })
       return
     }
     ensure(!input.correct, 'الدرج ده لسه متقفلش — مفيش حاجة تتصحح')
+    if (expenseOut > 0) {
+      await assertMonthOpen(tx, date, branch)
+      tx.set(expenseRef, newExpense)
+    }
     tx.set(ref, {
       date, branch, ...figures,
       closed_by: actor.uid, closed_by_name: actor.name, closed_at: now(),
     })
     auditTx(tx, actor, {
       action: 'cash.close', entity: 'cash_closing', entity_id: ref.id,
-      summary: `تقفيل درج ${branchName(branch)} يوم ${date} على ${formatMoney(counted)} (${outcome})`,
+      summary: `تقفيل درج ${branchName(branch)} يوم ${date} على ${formatMoney(counted)} (${outcome})${spent}`,
     })
+  }).catch(err => {
+    // The desk can't read whether the month is signed off; only the refusal tells.
+    const refused = (err as { code?: string })?.code === 'permission-denied'
+    ensure(!(refused && expenseOut > 0 && monthKey(date) < monthKey()),
+      `حسابات شهر ${monthKey(date)} اتقفلت، فمينفعش يتسجل فيها مصاريف — المدير العام يقدر يفتحها`)
+    throw err
   })
   return { difference }
 }

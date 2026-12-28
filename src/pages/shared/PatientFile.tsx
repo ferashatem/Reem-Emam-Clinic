@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import {
   getClientById, getPaymentsByClient, getReservationsByClient, getSessionReportsByClient,
@@ -19,6 +19,7 @@ import { useConfirm } from '../../components/ui/ConfirmDialog'
 import { LoadingBlock, ErrorState } from '../../components/ui/Feedback'
 import { Button } from '../../components/ui/Form'
 import ClientPackagesPanel from '../../components/packages/ClientPackagesPanel'
+import { bookingLink } from '../../components/desk/bookingLink'
 import BalanceSplit from '../../components/clinical/BalanceSplit'
 import ClientFormModal from '../../components/clinical/ClientFormModal'
 import ConsentCard from '../../components/clinical/ConsentCard'
@@ -34,7 +35,7 @@ import {
   FITZPATRICK, MEDICAL_FLAGS, balanceOwed, type TreatmentSheet,
 } from '../../utils/clinical'
 import {
-  formatDateAr, formatDateShort, formatMoney, formatTime, toDate, toNumber,
+  formatDateAr, formatDateShort, formatMoney, formatTime, toDate, toNumber, todayISO,
 } from '../../utils/formatters'
 import { BRANCHES, asBranch, branchOfReservation, branchShort } from '../../utils/branches'
 import { isExpired, sessionsLeft } from '../../utils/packages'
@@ -53,6 +54,7 @@ export default function PatientFile() {
 
 function FileView({ clientId }: { clientId: string }) {
   const base = useBasePath()
+  const navigate = useNavigate()
   const { role, userProfile } = useAuth()
   const isPartner = role === 'admin' || role === 'super_admin'
   const { confirm, dialog } = useConfirm()
@@ -63,17 +65,18 @@ function FileView({ clientId }: { clientId: string }) {
 
   const { data, loading, error, reload } = useLoader(async () => {
     const client = await getClientById(clientId) as Client | null
-    if (!client || client.deleted_at) throw new Error('ملف المريضة مش موجود')
+    if (!client || client.deleted_at) throw new Error('ملف العميلة مش موجود')
     const [reservations, reports, payments, treatments, consents, packages] = await Promise.all([
       getReservationsByClient(clientId),
-      getSessionReportsByClient(clientId),
+      // The partners' notes: the rules refuse them to the desk.
+      isPartner ? getSessionReportsByClient(clientId) : [],
       getPaymentsByClient(clientId),
       getTreatmentsByClient(clientId),
       getConsents(clientId),
       getClientPackages(clientId),
     ])
     return { client, reservations, reports, payments, treatments, consents, packages }
-  }, [clientId])
+  }, [clientId, isPartner])
 
   const stats = useMemo(() => {
     if (!data) return null
@@ -94,14 +97,14 @@ function FileView({ clientId }: { clientId: string }) {
 
   const backLink = (
     <Link to={`${base}/patients`} className="text-sm mb-3 inline-block" style={{ color: C.primary }}>
-      → رجوع لقائمة المرضى
+      → رجوع لقائمة العميلات
     </Link>
   )
 
   // A reload after a save keeps the page up rather than blanking it.
   if (error) return <div dir="rtl">{backLink}<ErrorState message={error} onRetry={reload} /></div>
   if (loading && !data) return <div dir="rtl">{backLink}<LoadingBlock /></div>
-  if (!data || !stats) return <div dir="rtl">{backLink}<ErrorState message="ملف المريضة مش موجود" onRetry={reload} /></div>
+  if (!data || !stats) return <div dir="rtl">{backLink}<ErrorState message="ملف العميلة مش موجود" onRetry={reload} /></div>
 
   const { client, reservations, reports, payments, treatments, consents, packages } = data
 
@@ -136,7 +139,7 @@ function FileView({ clientId }: { clientId: string }) {
     }
   }
 
-  const tabs: TabItem<Tab>[] = [
+  const allTabs: TabItem<Tab>[] = [
     { value: 'overview', label: 'نظرة عامة' },
     { value: 'visits', label: 'الزيارات', count: reservations.length },
     { value: 'laser', label: 'جلسات الليزر', count: treatments.length },
@@ -145,6 +148,16 @@ function FileView({ clientId }: { clientId: string }) {
     { value: 'consents', label: 'الموافقات', count: consents.filter(c => !c.revoked_at).length },
     { value: 'payments', label: 'الدفعات', count: payments.length },
   ]
+
+  // The desk opens this mid-call: who she is, when she's coming, what's left.
+  // Sheets and consents are done from «يوم العيادة», beside the visit itself.
+  const tabs = isPartner ? allTabs
+    : allTabs.filter(t => ['overview', 'visits', 'medical', 'packages'].includes(t.value))
+
+  const today = todayISO()
+  const upcoming = reservations
+    .filter(r => r.date >= today && (r.status === 'confirmed' || r.status === 'pending'))
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
 
   // Laser visits that happened and still have no sheet.
   const missingSheets = reservations.filter(r =>
@@ -160,7 +173,12 @@ function FileView({ clientId }: { clientId: string }) {
         title={client.name}
         // Isolated, or the «+» jumps to the wrong end in a right-to-left line.
         subtitle={`\u2066${client.phone}\u2069`}
-        action={<Button variant="outline" onClick={() => setOpen('edit')}>تعديل البيانات</Button>}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => navigate(bookingLink(base, { clientId }))}>+ حجز جديد</Button>
+            <Button variant="outline" onClick={() => setOpen('edit')}>تعديل البيانات</Button>
+          </div>
+        }
       />
 
       <SafetyAlerts medical={client.medical} onEdit={() => setOpen('medical')} className="mb-4" />
@@ -169,14 +187,28 @@ function FileView({ clientId }: { clientId: string }) {
 
       {tab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <Card title={upcoming.length > 1 ? `المواعيد الجاية (${upcoming.length})` : 'الميعاد الجاي'}>
+            {upcoming.length === 0 ? <p className="text-sm text-gray-500">مالهاش ميعاد جاي</p> : (
+              <ul className="space-y-2">
+                {upcoming.map(r => (
+                  <li key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-semibold">{r.date === today ? 'النهاردة' : formatDateAr(r.date)} · {formatTime(r.time)}</span>
+                    <span className="text-gray-500">{r.service_name || 'خدمة'}</span>
+                    <StatusBadge status={r.status} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <div className={`grid grid-cols-2 gap-3 sm:gap-4 ${isPartner ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
             <StatCard label="عدد الزيارات" value={stats.visits} icon="📅" hint={`${stats.done} جلسة خلصت`} />
             <StatCard label="جلسات فاضلة في الباكدجات" value={stats.sessionsLeft} icon="🎁" />
-            <Money label="إجمالي المدفوع" amounts={stats.paid} color={C.green} />
+            {isPartner && <Money label="إجمالي المدفوع" amounts={stats.paid} color={C.green} />}
             <Money label="المتبقي عليها" amounts={stats.due} color={stats.due.total > 0 ? C.amber : C.green} />
           </div>
 
-          <Card title="بيانات المريضة">
+          <Card title="بيانات العميلة">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <Detail label="السن" value={client.age ? `${client.age} سنة` : '—'} />
               <Detail label="نوع البشرة" value={client.skin_type || (client.medical?.fitzpatrick ? `فيتزباتريك ${client.medical.fitzpatrick}` : '—')} />

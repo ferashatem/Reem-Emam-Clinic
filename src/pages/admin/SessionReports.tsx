@@ -56,11 +56,11 @@ export default function SessionReports() {
       {error ? <ErrorState message={error} onRetry={reload} />
         : loading && !data ? <LoadingBlock />
         : !data || data.reports.length === 0 ? (
-          <EmptyState icon="📋" title="مفيش تقارير لسه" description="اكتبي تقرير بعد كل جلسة عشان يفضل في ملف المريضة" />
+          <EmptyState icon="📋" title="مفيش تقارير لسه" description="اكتبي تقرير بعد كل جلسة عشان يفضل في ملف العميلة" />
         ) : (
           <>
             <Input
-              aria-label="بحث" value={search} className="mb-4 sm:max-w-sm" placeholder="بحث باسم المريضة أو التليفون"
+              aria-label="بحث" value={search} className="mb-4 sm:max-w-sm" placeholder="بحث باسم العميلة أو التليفون"
               onChange={e => { setSearch(e.target.value); setShown(PAGE) }}
             />
             {visible.length === 0 ? (

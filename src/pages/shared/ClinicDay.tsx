@@ -352,7 +352,7 @@ export default function ClinicDay() {
         <Metric icon={<HourglassEmptyRounded />} label="فاضل" value={String(live.length - done)} color={C.amber} />
         <Metric
           icon={<PaymentsRounded />}
-          label={`متبقي على المرضى${bothLines}`}
+          label={`متبقي على العميلات${bothLines}`}
           value={formatMoney(dayDue)}
           color={dayDue > 0 ? C.amber : C.green}
         />
@@ -520,7 +520,7 @@ export default function ClinicDay() {
       )}
       {writing?.what === 'sheet' && (
         <TreatmentForm
-          clientId={writing.r.client_id} clientName={writing.r.client_name || 'المريضة'} reservation={writing.r}
+          clientId={writing.r.client_id} clientName={writing.r.client_name || 'العميلة'} reservation={writing.r}
           onClose={stopWriting} onSaved={written}
         />
       )}
@@ -698,21 +698,18 @@ function DebtRow({
           <MuiButton size="small" variant="contained" disabled={busy} onClick={onCollect}>
             تحصيل
           </MuiButton>
-          {/* The assistant has no patient-file screen to go to. */}
-          {base !== '/staff' && (
-            <Tooltip title="الملف الكامل">
-              <MuiButton
-                size="small"
-                variant="outlined"
-                component={Link}
-                to={`${base}/patients/${r.client_id}`}
-                aria-label="الملف الكامل"
-                sx={{ minWidth: 0, px: 1 }}
-              >
-                <FolderSharedRounded fontSize="small" />
-              </MuiButton>
-            </Tooltip>
-          )}
+          <Tooltip title="ملف العميلة">
+            <MuiButton
+              size="small"
+              variant="outlined"
+              component={Link}
+              to={`${base}/patients/${r.client_id}`}
+              aria-label="ملف العميلة"
+              sx={{ minWidth: 0, px: 1 }}
+            >
+              <FolderSharedRounded fontSize="small" />
+            </MuiButton>
+          </Tooltip>
         </Stack>
       </Stack>
     </Paper>
@@ -966,14 +963,14 @@ function PatientPanel({
                   تقرير الجلسة
                 </MuiButton>
               )}
-              {base !== '/staff' && client && (
+              {client && (
                 <MuiButton
                   variant="outlined"
                   startIcon={<FolderSharedRounded />}
                   component={Link}
                   to={`${base}/patients/${r.client_id}`}
                 >
-                  الملف الكامل
+                  ملف العميلة
                 </MuiButton>
               )}
               {buildWhatsAppLink(phone, '') && (

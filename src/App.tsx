@@ -22,6 +22,7 @@ const Dashboard = lazy(() => import('./pages/shared/Dashboard'))
 const ClinicDay = lazy(() => import('./pages/shared/ClinicDay'))
 const Reservations = lazy(() => import('./pages/shared/Reservations'))
 const Patients = lazy(() => import('./pages/shared/Patients'))
+const DeskClients = lazy(() => import('./pages/shared/DeskClients'))
 const PatientFile = lazy(() => import('./pages/shared/PatientFile'))
 const Accounting = lazy(() => import('./pages/shared/Accounting'))
 const Payments = lazy(() => import('./pages/shared/Payments'))
@@ -151,6 +152,8 @@ export default function App() {
                 <Route index element={<Navigate to="clinic-day" replace />} />
                 <Route path="clinic-day" element={<ClinicDay />} />
                 <Route path="reservations" element={<Reservations />} />
+                <Route path="patients" element={<DeskClients />} />
+                <Route path="patients/:clientId" element={<PatientFile />} />
                 {/* She takes money from the close-session sheet on «يوم العيادة»,
                     so there is no payments screen here. */}
                 <Route path="packages" element={<Packages />} />

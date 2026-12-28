@@ -71,7 +71,7 @@ export default function ReportModal({ reservation, choices = [], onClose, onSave
 
   return (
     <>
-      <Modal open onClose={close} title={reservation ? `تقرير جلسة — ${reservation.client_name || 'المريضة'}` : 'تقرير جلسة جديد'} width="max-w-2xl">
+      <Modal open onClose={close} title={reservation ? `تقرير جلسة — ${reservation.client_name || 'العميلة'}` : 'تقرير جلسة جديد'} width="max-w-2xl">
         <form onSubmit={submit} className="space-y-4">
           {reservation ? (
             <p className="text-xs text-gray-500 rounded-xl p-3" style={{ backgroundColor: C.bg }}>

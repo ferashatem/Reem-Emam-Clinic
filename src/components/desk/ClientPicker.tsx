@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Button, Input } from '../ui/Form'
-import { normalizeDigits } from '../../utils/validators'
+import { matchesPerson } from '../../utils/clinical'
 import { C } from '../../theme'
 import type { Client } from '../../types'
 
@@ -25,15 +25,7 @@ export default function ClientPicker({
 }: Props) {
   const [search, setSearch] = useState('')
 
-  const found = useMemo(() => {
-    const all = clients ?? []
-    const text = search.trim().toLowerCase()
-    if (!text) return all
-    const digits = normalizeDigits(text).replace(/[\s-]/g, '')
-    return all.filter(c =>
-      (c.name ?? '').toLowerCase().includes(text) ||
-      (/^\+?\d+$/.test(digits) && (c.phone ?? '').includes(digits)))
-  }, [clients, search])
+  const found = useMemo(() => (clients ?? []).filter(c => matchesPerson(search, c)), [clients, search])
 
   if (selected) {
     return (

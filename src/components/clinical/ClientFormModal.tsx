@@ -48,9 +48,11 @@ export default function ClientFormModal({ client, onClose, onSaved }: Props) {
         skin_type: v.skin_type || null, source: v.source || null, notes: v.notes.trim(),
       }
       let id = client?.id ?? ''
-      if (client) await updateClient(client.id, data)
+      let missed = 0
+      if (client) missed = await updateClient(client.id, data)
       else id = (await createClient({ ...data, uid: null })).id
-      toast.success(client ? 'تم حفظ بيانات المريضة ✅' : 'تم فتح الملف ✅')
+      toast.success(client ? 'تم حفظ بيانات العميلة ✅' : 'تم فتح الملف ✅')
+      if (missed > 0) toast.error(`البيانات اتحفظت، بس فيه ${missed} حجز لسه عليه الاسم أو الرقم القديم`, { duration: 7000 })
       onSaved(id)
     } catch (err) {
       toast.error(messageFor(err))
@@ -61,7 +63,7 @@ export default function ClientFormModal({ client, onClose, onSaved }: Props) {
 
   return (
     <>
-      <Modal open onClose={close} title={client ? 'تعديل بيانات المريضة' : 'مريضة جديدة'}>
+      <Modal open onClose={close} title={client ? 'تعديل بيانات العميلة' : 'عميلة جديدة'}>
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
           <Field label="الاسم" required error={errors.name?.message}>
             <Input

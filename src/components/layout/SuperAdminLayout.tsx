@@ -5,7 +5,7 @@ const links: NavItem[] = [
   { to: '/super-admin/dashboard', label: 'الرئيسية', icon: '🏠' },
   { to: '/super-admin/clinic-day', label: 'يوم العيادة', icon: '🩺' },
   { to: '/super-admin/reservations', label: 'الحجوزات', icon: '📅' },
-  { to: '/super-admin/patients', label: 'المرضى', icon: '👤' },
+  { to: '/super-admin/patients', label: 'العميلات', icon: '👤' },
   { to: '/super-admin/timetable', label: 'جدول الأسبوع', icon: '🗓️' },
   { to: '/super-admin/follow-ups', label: 'المتابعة والرسائل', icon: '💬' },
   { to: '/super-admin/session-reports', label: 'تقارير الجلسات', icon: '📋' },

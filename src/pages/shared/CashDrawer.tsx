@@ -14,7 +14,7 @@ import PageHeader from '../../components/ui/PageHeader'
 import { MoneyInput, Notice, Summary } from '../../components/money/fields'
 import { BRANCHES, BRANCH_INFO, DEFAULT_BRANCH } from '../../utils/branches'
 import { formatDateAr, formatDateShort, formatMoney, todayISO } from '../../utils/formatters'
-import { isISODate, parseNumber } from '../../utils/validators'
+import { isISODate, parseNumber, roundMoney } from '../../utils/validators'
 import { C } from '../../theme'
 import type { Branch } from '../../types'
 
@@ -52,7 +52,12 @@ export default function CashDrawer() {
     },
     { id: 'opening', label: 'أول اليوم', hideBelow: 'md', render: c => formatMoney(c.opening_cash) },
     { id: 'system', label: 'كاش السيستم', hideBelow: 'sm', render: c => signed(c.system_cash) },
-    { id: 'out', label: 'المسحوب', hideBelow: 'md', render: c => formatMoney(c.cash_out) },
+    { id: 'out', label: 'المسحوب', hideBelow: 'md', render: c => (
+      <div>
+        {formatMoney(c.cash_out)}
+        {!!c.expense_out && <p className="text-xs text-gray-500">منها مصاريف {formatMoney(c.expense_out)}</p>}
+      </div>
+    ) },
     {
       id: 'counted', label: 'المعدود', sortValue: c => c.counted_cash,
       render: c => <span className="font-bold whitespace-nowrap">{formatMoney(c.counted_cash)}</span>,
@@ -166,7 +171,10 @@ function DrawerDay({ date, branch, day, canCorrect, onChanged }: {
         <Summary rows={[
           { label: 'رصيد أول اليوم', value: formatMoney(closing.opening_cash) },
           { label: 'كاش السيستم', value: signed(closing.system_cash) },
-          { label: 'المسحوب', value: formatMoney(closing.cash_out) },
+          ...(closing.expense_out ? [
+            { label: `مصاريف: ${closing.expense_note ?? ''}`, value: formatMoney(closing.expense_out) },
+            { label: 'اتسلم للشريكة', value: formatMoney(closing.cash_out - closing.expense_out) },
+          ] : [{ label: 'المسحوب', value: formatMoney(closing.cash_out) }]),
           { label: 'المعدود', value: formatMoney(closing.counted_cash), strong: true, color: C.primary },
           { label: 'الفرق', value: d.text, color: d.color },
         ]} />
@@ -196,7 +204,13 @@ function DrawerForm({ date, branch, day, onChanged, onBack }: {
   const { userProfile } = useAuth()
   const { closing, previous, system } = day
   const [opening, setOpening] = useState(String(closing?.opening_cash ?? previous?.counted_cash ?? ''))
-  const [cashOut, setCashOut] = useState(closing?.cash_out ? String(closing.cash_out) : '')
+  // Counts from before the split don't say what was spent, so all of it opens
+  // as handed over — nothing is added to the expenses unless she says so.
+  const wasSpent = closing?.expense_out ?? 0
+  const wasHanded = roundMoney((closing?.cash_out ?? 0) - wasSpent)
+  const [spent, setSpent] = useState(wasSpent ? String(wasSpent) : '')
+  const [spentOn, setSpentOn] = useState(closing?.expense_note ?? '')
+  const [handed, setHanded] = useState(wasHanded ? String(wasHanded) : '')
   const [counted, setCounted] = useState(closing ? String(closing.counted_cash) : '')
   const [note, setNote] = useState(closing?.note ?? '')
   const [reason, setReason] = useState('')
@@ -204,9 +218,11 @@ function DrawerForm({ date, branch, day, onChanged, onBack }: {
   const [saving, setSaving] = useState(false)
 
   const o = parseNumber(opening, { label: 'رصيد أول اليوم' })
-  const out = parseNumber(cashOut.trim() || 0, { label: 'المسحوب من الدرج' })
+  const ex = parseNumber(spent.trim() || 0, { label: 'المصاريف من الدرج' })
+  const ho = parseNumber(handed.trim() || 0, { label: 'المبلغ اللي اتسلم للشريكة' })
+  const hasSpent = ex.ok && ex.value > 0
   const n = parseNumber(counted, { label: 'المبلغ اللي اتعد' })
-  const base = o.ok && out.ok ? { opening: o.value, system, cashOut: out.value } : null
+  const base = o.ok && ex.ok && ho.ok ? { opening: o.value, system, cashOut: roundMoney(ex.value + ho.value) } : null
   const difference = base && n.ok ? cashDifference({ ...base, counted: n.value }) : null
   const diff = difference === null ? null : differenceText(difference)
 
@@ -216,7 +232,9 @@ function DrawerForm({ date, branch, day, onChanged, onBack }: {
     e.preventDefault()
     const next: Record<string, string> = {}
     if (!o.ok) next.opening = o.error
-    if (!out.ok) next.cashOut = out.error
+    if (!ex.ok) next.spent = ex.error
+    if (hasSpent && spentOn.trim().length < 2) next.spentOn = 'اكتبي اتصرفت في إيه'
+    if (!ho.ok) next.handed = ho.error
     if (!n.ok) next.counted = n.error
     if (difference && note.trim().length < 3) next.note = 'في فرق — اكتبي سببه'
     if (closing && reason.trim().length < 3) next.reason = 'اكتبي سبب التصحيح'
@@ -226,10 +244,10 @@ function DrawerForm({ date, branch, day, onChanged, onBack }: {
     setSaving(true)
     try {
       await saveCashClosing({
-        date, branch, opening, cashOut, counted, note, seenSystem: system,
+        date, branch, opening, expenseOut: spent, expenseNote: spentOn, handedOut: handed, counted, note, seenSystem: system,
         correct: closing ? { reason } : null, actor: userProfile,
       })
-      toast.success(closing ? 'التقفيل اتصحح' : 'الدرج اتقفل ✅')
+      toast.success(closing ? 'التقفيل اتصحح' : hasSpent ? 'الدرج اتقفل ✅ والمصاريف اتسجلت في الحسابات' : 'الدرج اتقفل ✅')
     } catch (err) {
       toast.error(messageFor(err))
     } finally {
@@ -250,8 +268,22 @@ function DrawerForm({ date, branch, day, onChanged, onBack }: {
       >
         <MoneyInput label="رصيد أول اليوم" value={opening} onChange={edit(setOpening)} invalid={!!errors.opening} />
       </Field>
-      <Field label="المسحوب من الدرج (جنيه)" error={errors.cashOut} hint="مصاريف صغيرة أو فلوس اتسلمت للمديرة">
-        <MoneyInput label="المسحوب من الدرج" value={cashOut} onChange={edit(setCashOut)} invalid={!!errors.cashOut} />
+      <Field
+        label="مصاريف اتدفعت من الدرج (جنيه)" error={errors.spent}
+        hint="بتتسجل لوحدها في مصاريف الشهر — متتسجلش تاني في «الحسابات»"
+      >
+        <MoneyInput label="مصاريف اتدفعت من الدرج" value={spent} onChange={edit(setSpent)} invalid={!!errors.spent} />
+      </Field>
+      {hasSpent && (
+        <Field label="اتصرفت في إيه؟" required error={errors.spentOn}>
+          <Input
+            value={spentOn} onChange={e => edit(setSpentOn)(e.target.value)} maxLength={100}
+            invalid={!!errors.spentOn} aria-label="اتصرفت في إيه" placeholder="مثال: مياه ومناديل"
+          />
+        </Field>
+      )}
+      <Field label="فلوس اتسلمت للشريكة (جنيه)" error={errors.handed} hint="دي مش مصروف، بس بتخرج من الدرج">
+        <MoneyInput label="فلوس اتسلمت للشريكة" value={handed} onChange={edit(setHanded)} invalid={!!errors.handed} />
       </Field>
       <Field label="المبلغ اللي في الدرج دلوقتي (جنيه)" required error={errors.counted}>
         <MoneyInput label="المبلغ اللي اتعد" value={counted} onChange={edit(setCounted)} invalid={!!errors.counted} className="text-xl! text-center" />

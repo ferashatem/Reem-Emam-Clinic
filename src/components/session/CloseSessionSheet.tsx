@@ -155,7 +155,7 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
             </Notice>
           )}
           {stage === 'locked' && (
-            <Notice tone="warn">الجلسة دي اتقفلت من غير سعر — المديرة بس تقدر تحدد سعرها.</Notice>
+            <Notice tone="warn">الجلسة دي اتقفلت من غير سعر — الشريكة بس تقدر تحدد سعرها.</Notice>
           )}
           {stage === 'early' && (
             <>
@@ -390,7 +390,7 @@ function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { ser
       {usable.length > 0 && alreadyPaid > 0 && (
         <Notice tone="warn">
           عندها باكدچ «{usable[0].name}» بتغطي الجلسة دي، بس مدفوع على الحجز عربون {formatMoney(alreadyPaid)} —
-          لازم المديرة ترجّعه الأول لو هتتحسب من الباكدچ.
+          لازم الشريكة ترجّعه الأول لو هتتحسب من الباكدچ.
         </Notice>
       )}
       {lapsed && (

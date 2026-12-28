@@ -204,6 +204,8 @@ export interface Expense {
   date: string    // YYYY-MM-DD
   month: string   // YYYY-MM
   note?: string
+  /** Set when it was paid out of the drawer: the amount belongs to that day's count. */
+  cash_closing_id?: string
   created_by?: string
   created_by_name?: string
   created_at?: Timestamp
@@ -457,8 +459,11 @@ export interface CashClosing {
   opening_cash: number
   /** Cash payments minus cash refunds the system recorded that day. */
   system_cash: number
-  /** Cash taken out of the drawer for small expenses / handed to the owners. */
+  /** All the cash that left the drawer: small expenses plus what a partner took. */
   cash_out: number
+  /** The part of `cash_out` that was spent — it is in the expenses too. Absent on old counts. */
+  expense_out?: number
+  expense_note?: string
   counted_cash: number
   difference: number
   note?: string

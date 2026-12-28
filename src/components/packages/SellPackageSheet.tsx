@@ -110,7 +110,7 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
       ) : error || !data ? (
         <ErrorState message={error ?? ''} onRetry={reload} />
       ) : data.templates.length === 0 ? (
-        <Notice tone="warn">مفيش عروض باكدجات شغالة دلوقتي — المديرة تضيفها من «الباكدجات» ← «العروض».</Notice>
+        <Notice tone="warn">مفيش عروض باكدجات شغالة دلوقتي — الشريكة تضيفها من «الباكدجات» ← «العروض».</Notice>
       ) : (
         <div className="space-y-5">
           {!given && (

@@ -6,7 +6,7 @@ const links: NavItem[] = [
   { to: '/admin/dashboard', label: 'الرئيسية', icon: '🏠' },
   { to: '/admin/clinic-day', label: 'يوم العيادة', icon: '🩺' },
   { to: '/admin/reservations', label: 'الحجوزات', icon: '📅' },
-  { to: '/admin/patients', label: 'المرضى', icon: '👤' },
+  { to: '/admin/patients', label: 'العميلات', icon: '👤' },
   { to: '/admin/timetable', label: 'جدول الأسبوع', icon: '🗓️' },
   { to: '/admin/follow-ups', label: 'المتابعة والرسائل', icon: '💬' },
   { to: '/admin/session-reports', label: 'تقارير الجلسات', icon: '📋' },
@@ -21,5 +21,5 @@ const links: NavItem[] = [
 ]
 
 export default function AdminLayout() {
-  return <AppShell roleLabel="دكتورة / شريكة" links={links} />
+  return <AppShell roleLabel="الشريكة" links={links} />
 }

@@ -427,8 +427,7 @@ export default function StaffReservations() {
             label: 'ملف العميلة',
             icon: <FolderSharedRounded fontSize="small" />,
             onClick: () => navigate(`${base}/patients/${r.client_id}`),
-            // The desk's tree has no patient files
-            hidden: base === '/staff' || !r.client_id,
+            hidden: !r.client_id,
           },
           {
             label: 'محضرتش',
