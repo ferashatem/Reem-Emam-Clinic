@@ -2,6 +2,8 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     // Session photos are patients' bodies: the clinic team only, images only.
+    // Reading the role from Firestore needs the Storage service agent to hold
+    // roles/firebaserules.firestoreServiceAgent; without it every upload is refused.
     function member() {
       return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
     }
