@@ -4,6 +4,7 @@ const configs: Record<string, { label: string; bg: string; color: string }> = {
   confirmed: { label: 'مؤكد', bg: '#D1FAE5', color: '#065F46' },
   completed: { label: 'تمت', bg: '#DBEAFE', color: '#1E40AF' },
   cancelled: { label: 'ملغي', bg: '#FEE2E2', color: '#991B1B' },
+  no_show:   { label: 'محضرتش', bg: '#F3E8FF', color: '#6B21A8' },
   // Payment status
   unpaid:    { label: 'لسه مدفعش', bg: '#FEE2E2', color: '#991B1B' },
   partial:   { label: 'دفع جزء', bg: '#FEF3C7', color: '#92400E' },

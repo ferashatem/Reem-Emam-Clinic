@@ -1,7 +1,7 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore'
 import { db } from './firebase'
 import { todayISO } from '../utils/formatters'
-import { SLOT_MINUTES, minutesOf, slotOf, slotUsage } from '../utils/slots'
+import { SLOT_MINUTES, slotUsage } from '../utils/slots'
 import { sessionMinutes } from '../utils/services'
 import { BRANCHES, DEFAULT_BRANCH, reservationsOfBranch } from '../utils/branches'
 import type { Branch, Reservation, Service } from '../types'
@@ -32,7 +32,7 @@ const COL = 'availability'
  * date it always used, so every day already published stays exactly where the
  * public form looks for it — only the newer line takes a suffix.
  */
-function dayKey(date: string, branch: Branch): string {
+export function dayKey(date: string, branch: Branch): string {
   return branch === DEFAULT_BRANCH ? date : `${date}_${branch}`
 }
 
@@ -78,6 +78,15 @@ function fullSlots(usage: Record<string, number>): string[] {
 }
 
 /**
+ * What a day's doc holds. `rev` changes on every team write, which is what lets
+ * a booking in progress notice that somebody else just booked the same day.
+ */
+export function dayPayload(usage: Map<string, number>) {
+  const used = Object.fromEntries(usage)
+  return { used, taken: fullSlots(used), rev: Math.random().toString(36).slice(2) }
+}
+
+/**
  * Rebuilds a date from the bookings themselves. Team only — needs the read.
  * `services` lets a booking that never stored a length take the one its service
  * runs to today, instead of holding an hour it doesn't need.
@@ -91,14 +100,12 @@ export async function syncBusySlots(
   const byId = new Map(services.map(s => [s.id, s]))
   // Each line's room is rebuilt from its own bookings — one day, two docs.
   for (const branch of BRANCHES) {
-    const usage = Object.fromEntries(
-      slotUsage(
-        reservationsOfBranch(reservations, branch, services),
-        date, null,
-        r => sessionMinutes(byId.get(r.service_id), services)
-      )
+    const usage = slotUsage(
+      reservationsOfBranch(reservations, branch, services),
+      date, null,
+      r => sessionMinutes(byId.get(r.service_id), services)
     )
-    await setDoc(doc(db, COL, dayKey(date, branch)), { used: usage, taken: fullSlots(usage) })
+    await setDoc(doc(db, COL, dayKey(date, branch)), dayPayload(usage))
   }
 }
 
@@ -127,35 +134,4 @@ export async function backfillAvailability(reservations: Reservation[], services
     // is rules that haven't been deployed yet, which a refresh will clear.
     console.warn('[availability] backfill failed — the public site may show booked hours as free', err)
   }
-}
-
-/**
- * Books a visitor's minutes into the hour she just requested. A visitor has no
- * account and can't read the bookings, so this only ever adds to a single hour
- * — which is all the rules let an unauthenticated writer do. The desk's next
- * write rebuilds the day properly.
- */
-export async function holdSlot(
-  date: string,
-  time: string,
-  minutes?: number | null,
-  branch: Branch = DEFAULT_BRANCH
-) {
-  const slot = slotOf(time)
-  if (!date || !slot) return
-
-  const { used, taken } = await readDay(date, branch)
-  const taking = minutesOf({ duration_minutes: minutes ?? null })
-  // The hour she's claiming may only be described by the old `taken` list — she
-  // still starts from what that meant (a full hour), but writes nothing about
-  // any other hour: the rules let a visitor move one hour and no more.
-  const before = used[slot] ?? (taken.includes(slot) ? SLOT_MINUTES : 0)
-  const nextUsed = { ...used, [slot]: Math.min(SLOT_MINUTES, before + taking) }
-
-  await setDoc(doc(db, COL, dayKey(date, branch)), {
-    used: nextUsed,
-    // `taken` only ever grows here — dropping an hour someone else's booking
-    // filled is the desk's job, and it rebuilds the whole day when it does.
-    taken: [...new Set([...taken, ...fullSlots(nextUsed)])].sort(),
-  })
 }

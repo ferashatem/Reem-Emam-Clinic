@@ -1,179 +1,275 @@
-import { useEffect, useState } from 'react'
-import { useAuth } from '../../context/AuthContext'
-import { getTimetable, createTimetableSlot, updateTimetableSlot } from '../../services/firestore'
-import { getReservations } from '../../services/firestore'
-import { getClients, getServices } from '../../services/firestore'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { getServices } from '../../services/firestore'
+import { getPublicSettings } from '../../services/settings'
+import { useBasePath } from '../../hooks/useBasePath'
+import { useLiveReservations } from '../../hooks/useLiveReservations'
+import { useLoader } from '../../hooks/useLoader'
 import PageHeader from '../../components/ui/PageHeader'
-import { format, addDays, startOfWeek } from 'date-fns'
-import toast from 'react-hot-toast'
+import Tabs from '../../components/ui/Tabs'
+import Modal from '../../components/ui/Modal'
+import StatusBadge from '../../components/ui/StatusBadge'
+import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
+import { Button } from '../../components/ui/Form'
+import { bookingLink } from '../../components/desk/bookingLink'
+import { addDaysISO } from '../../utils/deskQueues'
+import { BRANCHES, BRANCH_INFO, reservationsOfBranch } from '../../utils/branches'
+import { WEEKDAYS, closedReason } from '../../utils/closedDays'
+import { formatDateAr, formatDateShort, formatTime, todayISO } from '../../utils/formatters'
+import { sessionMinutes } from '../../utils/services'
+import { CLINIC_SLOTS, freeMinutes, slotOf, slotUsage } from '../../utils/slots'
+import { C } from '../../theme'
+import type { Branch, Reservation, ReservationStatus } from '../../types'
 
-const HOURS = Array.from({ length: 13 }, (_, i) => `${String(i + 8).padStart(2, '0')}:00`)
+const weekdayOf = (date: string) => {
+  const [y, m, d] = date.split('-').map(Number)
+  return new Date(y, m - 1, d).getDay()
+}
+/** The week the clinic keeps: Saturday to Friday. */
+const weekStart = (date: string) => addDaysISO(date, -((weekdayOf(date) + 1) % 7))
 
-function getWeekDays(base: Date) {
-  const start = startOfWeek(base, { weekStartsOn: 6 }) // Saturday
-  return Array.from({ length: 7 }, (_, i) => addDays(start, i))
+const STATUS: Record<ReservationStatus, { label: string; bg: string; color: string }> = {
+  pending: { label: 'في الانتظار', bg: '#FEF3C7', color: '#92400E' },
+  confirmed: { label: 'مؤكد', bg: '#D1FAE5', color: '#065F46' },
+  completed: { label: 'تمت', bg: '#DBEAFE', color: '#1E40AF' },
+  no_show: { label: 'محضرتش', bg: '#F3E8FF', color: '#6B21A8' },
+  cancelled: { label: 'ملغي', bg: '#FEE2E2', color: '#991B1B' },
+}
+
+/** Anything stored outside working hours is still drawn, on the nearest row. */
+function rowOf(time: string): string {
+  const slot = slotOf(time) || CLINIC_SLOTS[0]
+  return CLINIC_SLOTS.includes(slot) ? slot : CLINIC_SLOTS[CLINIC_SLOTS.length - 1]
+}
+
+interface Hour {
+  bookings: Reservation[]
+  free: number
 }
 
 export default function Timetable() {
-  const { userProfile } = useAuth()
-  const [baseDate, setBaseDate] = useState(new Date())
-  const [slots, setSlots] = useState<any[]>([])
-  const [reservations, setReservations] = useState<any[]>([])
-  const [clientMap, setClientMap] = useState<Record<string, any>>({})
-  const [serviceMap, setServiceMap] = useState<Record<string, any>>({})
-  const [loading, setLoading] = useState(true)
+  const base = useBasePath()
+  const navigate = useNavigate()
+  const today = todayISO()
 
-  const weekDays = getWeekDays(baseDate)
-  const startDay = format(weekDays[0], 'yyyy-MM-dd')
-  const endDay = format(weekDays[6], 'yyyy-MM-dd')
+  /** The day in focus: the phone shows it alone, the grid shows its week. */
+  const [day, setDay] = useState(today)
+  const [branch, setBranch] = useState<Branch>('laser')
+  const [open, setOpen] = useState<Reservation | null>(null)
 
-  useEffect(() => {
-    if (!userProfile) return
-    async function load() {
-      setLoading(true)
-      const [tSlots, res, cls, svcs] = await Promise.all([
-        getTimetable(userProfile!.uid, startDay, endDay),
-        // The grid only ever draws this week, so that's the query.
-        getReservations({ adminId: userProfile!.uid, from: startDay, to: endDay }),
-        getClients(),
-        getServices(),
-      ])
-      setSlots(tSlots as any[])
-      setReservations(res as any[])
-      setClientMap(Object.fromEntries(cls.map((c: any) => [c.id, c])))
-      setServiceMap(Object.fromEntries(svcs.map((s: any) => [s.id, s])))
-      setLoading(false)
+  const start = weekStart(day)
+  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)), [start])
+
+  const live = useLiveReservations({ from: start, to: days[6] })
+  const setup = useLoader(async () => {
+    const [services, settings] = await Promise.all([getServices(), getPublicSettings()])
+    return { services, settings }
+  })
+  const error = live.error ?? setup.error
+  const loading = live.loading || setup.loading
+
+  const grid = useMemo(() => {
+    const services = setup.data?.services ?? []
+    const byId = new Map(services.map(s => [s.id, s]))
+    const mine = reservationsOfBranch(live.data ?? [], branch, services)
+    const out = new Map<string, Hour>()
+    for (const date of days) {
+      const usage = slotUsage(mine, date, null, r => sessionMinutes(byId.get(r.service_id), services))
+      for (const slot of CLINIC_SLOTS) {
+        out.set(`${date} ${slot}`, { bookings: [], free: freeMinutes(usage.get(slot) ?? 0) })
+      }
     }
-    load()
-  }, [userProfile, startDay])
-
-  async function toggleSlot(day: string, hour: string) {
-    const existing = slots.find(s => s.day === day && s.slot_start === hour)
-    if (existing) {
-      await updateTimetableSlot(existing.id, { is_available: !existing.is_available })
-      toast.success(existing.is_available ? 'Slot disabled' : 'Slot enabled')
-    } else {
-      const [h, m] = hour.split(':').map(Number)
-      const endHour = `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`
-      await createTimetableSlot({
-        admin_id: userProfile!.uid,
-        day,
-        slot_start: hour,
-        slot_end: endHour,
-        break_time: 0,
-        is_available: true,
-        reservation_id: null,
-      })
-      toast.success('Slot added')
+    // A cancelled booking has no place on the wall; a no-show stays, faded.
+    for (const r of mine) {
+      if (r.status !== 'cancelled') out.get(`${r.date} ${rowOf(r.time)}`)?.bookings.push(r)
     }
-    // Reload
-    const updated = await getTimetable(userProfile!.uid, startDay, endDay)
-    setSlots(updated as any[])
-  }
+    for (const hour of out.values()) hour.bookings.sort((a, b) => a.time.localeCompare(b.time))
+    return out
+  }, [live.data, setup.data, branch, days])
 
-  function getSlotForCell(day: string, hour: string) {
-    return slots.find(s => s.day === day && s.slot_start === hour)
-  }
+  const closed = (date: string) => (setup.data ? closedReason(date, setup.data.settings) : null)
+  const countOf = (date: string) =>
+    CLINIC_SLOTS.reduce((n, slot) => n + (grid.get(`${date} ${slot}`)?.bookings.length ?? 0), 0)
 
-  /** An hour can hold more than one session now that sessions have lengths. */
-  function getReservationsForSlot(day: string, hour: string) {
-    return reservations.filter(r => r.date === day && r.time === hour && r.status !== 'cancelled')
+  function cell(date: string, slot: string) {
+    const hour = grid.get(`${date} ${slot}`)
+    if (!hour) return null
+    const canBook = date >= today && hour.free > 0
+    const book = () => navigate(bookingLink(base, { date, time: slot, branch }))
+    return (
+      <div className="flex flex-col gap-1 min-h-11 h-full">
+        {hour.bookings.map(r => (
+          <button
+            key={r.id}
+            type="button"
+            onClick={() => setOpen(r)}
+            className={`w-full text-start rounded-lg px-2 py-1.5 text-xs leading-tight ${r.status === 'no_show' ? 'opacity-60' : ''}`}
+            style={{ backgroundColor: STATUS[r.status]?.bg, color: STATUS[r.status]?.color }}
+          >
+            <span className="font-semibold block break-words">{r.client_name || 'بدون اسم'}</span>
+            <span className="block opacity-80 break-words">
+              {r.time !== slot && `${formatTime(r.time)} · `}{r.service_name || 'خدمة'}
+            </span>
+          </button>
+        ))}
+        {canBook ? (
+          <button
+            type="button"
+            onClick={book}
+            aria-label={`حجز ${formatDateShort(date)} ${formatTime(slot)}`}
+            className="flex-1 w-full min-h-8 rounded-lg border border-dashed text-xs text-gray-400 hover:bg-white hover:text-[#8B3A52] transition-colors"
+            style={{ borderColor: C.primarySoft }}
+          >
+            {hour.bookings.length > 0 ? `+ فاضل ${hour.free} د` : '+'}
+          </button>
+        ) : hour.bookings.length > 0 && hour.free > 0 && (
+          <span className="text-[11px] text-gray-400 px-1">فاضل {hour.free} د</span>
+        )}
+      </div>
+    )
   }
-
-  const dayNames = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri']
 
   return (
-    <div>
+    <div dir="rtl">
       <PageHeader
-        title="Timetable"
-        subtitle={`Week: ${format(weekDays[0], 'dd MMM')} – ${format(weekDays[6], 'dd MMM yyyy')}`}
+        title="جدول الأسبوع"
+        subtitle={`${formatDateShort(days[0])} — ${formatDateShort(days[6])}`}
         action={
           <div className="flex gap-2">
-            <button onClick={() => setBaseDate(d => addDays(d, -7))} className="px-4 py-2 rounded-xl border text-sm" style={{ borderColor: '#F2C4CE', color: '#8B3A52' }}>← Prev week</button>
-            <button onClick={() => setBaseDate(new Date())} className="px-4 py-2 rounded-xl border text-sm" style={{ borderColor: '#8B3A52', color: '#8B3A52' }}>Today</button>
-            <button onClick={() => setBaseDate(d => addDays(d, 7))} className="px-4 py-2 rounded-xl border text-sm" style={{ borderColor: '#F2C4CE', color: '#8B3A52' }}>Next week →</button>
+            <Button size="sm" variant="outline" onClick={() => setDay(d => addDaysISO(d, -7))}>→ اللي فات</Button>
+            <Button size="sm" variant="outline" onClick={() => setDay(today)}>النهاردة</Button>
+            <Button size="sm" variant="outline" onClick={() => setDay(d => addDaysISO(d, 7))}>الجاي ←</Button>
           </div>
         }
       />
 
-      {/* Legend */}
-      <div className="flex gap-4 mb-5 text-xs">
-        {[
-          { color: '#D1FAE5', label: 'Available' },
-          { color: '#FBBF24', label: 'Booked' },
-          { color: '#F3F4F6', label: 'Unavailable' },
-        ].map(({ color, label }) => (
-          <div key={label} className="flex items-center gap-2">
-            <div className="w-4 h-4 rounded" style={{ backgroundColor: color }} />
-            <span className="text-gray-500">{label}</span>
-          </div>
+      <Tabs
+        value={branch}
+        onChange={setBranch}
+        tabs={BRANCHES.map(b => ({ value: b, label: `${BRANCH_INFO[b].icon} ${BRANCH_INFO[b].name}` }))}
+      />
+
+      <div className="flex flex-wrap gap-x-4 gap-y-2 my-4 text-xs text-gray-500">
+        {(['pending', 'confirmed', 'completed', 'no_show'] as const).map(s => (
+          <span key={s} className="flex items-center gap-1.5">
+            <span className="w-3.5 h-3.5 rounded" style={{ backgroundColor: STATUS[s].bg }} />{STATUS[s].label}
+          </span>
         ))}
+        <span className="flex items-center gap-1.5">
+          <span className="w-3.5 h-3.5 rounded" style={{ background: OFF }} />إجازة
+        </span>
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-20"><div className="animate-spin w-8 h-8 rounded-full border-4 border-[#8B3A52] border-t-transparent" /></div>
+      {error ? (
+        <ErrorState message={error} onRetry={() => { if (live.error) live.reload(); if (setup.error) setup.reload() }} />
+      ) : loading ? (
+        <LoadingBlock />
       ) : (
-        <div className="bg-white rounded-2xl shadow-sm border overflow-auto" style={{ borderColor: '#F2C4CE' }}>
-          <table className="w-full min-w-[700px]">
-            <thead style={{ backgroundColor: '#FDF6F0' }}>
-              <tr>
-                <th className="text-left text-xs font-semibold px-4 py-3 w-20" style={{ color: '#8B3A52' }}>Time</th>
-                {weekDays.map((d, i) => (
-                  <th key={i} className="text-center text-xs font-semibold px-2 py-3" style={{ color: format(d, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd') ? '#8B3A52' : '#6B7280' }}>
-                    <div>{dayNames[i]}</div>
-                    <div className={`text-base font-bold mt-1 w-8 h-8 flex items-center justify-center mx-auto rounded-full ${format(d, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd') ? 'bg-[#8B3A52] text-white' : ''}`}>
-                      {format(d, 'd')}
-                    </div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {HOURS.map(hour => (
-                <tr key={hour} className="border-t" style={{ borderColor: '#F2C4CE20' }}>
-                  <td className="px-4 py-2 text-xs text-gray-400 font-medium">{hour}</td>
-                  {weekDays.map((d, i) => {
-                    const dayStr = format(d, 'yyyy-MM-dd')
-                    const slot = getSlotForCell(dayStr, hour)
-                    const booked = getReservationsForSlot(dayStr, hour)
-                    const reservation = booked[0]
-
-                    let bg = '#F9FAFB'
-                    let content = null
-
-                    if (reservation) {
-                      bg = '#FEF3C7'
-                      content = (
-                        <div className="text-xs leading-tight">
-                          <p className="font-medium" style={{ color: '#92400E' }}>
-                            {clientMap[reservation.client_id]?.name ?? '-'}
-                            {booked.length > 1 ? ` +${booked.length - 1}` : ''}
-                          </p>
-                          <p className="text-gray-500">{serviceMap[reservation.service_id]?.name ?? '-'}</p>
-                        </div>
-                      )
-                    } else if (slot?.is_available) {
-                      bg = '#D1FAE5'
-                    }
-
-                    return (
-                      <td key={i} className="px-1 py-1">
-                        <div
-                          onClick={() => !reservation && toggleSlot(dayStr, hour)}
-                          className={`rounded-lg min-h-[44px] p-1.5 text-center transition-all ${!reservation ? 'cursor-pointer hover:opacity-80' : 'cursor-default'}`}
-                          style={{ backgroundColor: bg }}
-                        >
-                          {content}
-                        </div>
-                      </td>
-                    )
-                  })}
-                </tr>
+        <>
+          {/* Phone: one day at a time */}
+          <div className="md:hidden">
+            <div className="grid grid-cols-7 gap-1 mb-4">
+              {days.map(date => {
+                const active = date === day
+                return (
+                  <button
+                    key={date}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={formatDateAr(date)}
+                    onClick={() => setDay(date)}
+                    className="rounded-xl py-2 text-center border"
+                    style={{
+                      backgroundColor: active ? C.primary : '#fff',
+                      color: active ? '#fff' : closed(date) ? '#9CA3AF' : C.text,
+                      borderColor: date === today ? C.primary : C.primarySoft,
+                    }}
+                  >
+                    <span className="block text-[10px]">{WEEKDAYS[weekdayOf(date)]}</span>
+                    <span className="block text-sm font-bold">{Number(date.slice(8))}</span>
+                    <span className="block text-[10px] opacity-70">{countOf(date) || '·'}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <h2 className="text-sm font-semibold mb-3" style={{ color: C.primary }}>{formatDateAr(day)}</h2>
+            {closed(day) && <p className="text-xs rounded-xl p-3 mb-3" style={{ background: OFF }}>{closed(day)}</p>}
+            <div className="space-y-2">
+              {CLINIC_SLOTS.map(slot => (
+                <div key={slot} className="flex gap-3">
+                  <span className="w-16 shrink-0 pt-2 text-xs text-gray-500">{formatTime(slot)}</span>
+                  <div className="flex-1 min-w-0">{cell(day, slot)}</div>
+                </div>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          </div>
+
+          <div className="hidden md:block bg-white rounded-2xl border overflow-x-auto" style={{ borderColor: C.primarySoft }}>
+            <table className="w-full min-w-[860px] table-fixed">
+              <thead>
+                <tr style={{ backgroundColor: C.bg }}>
+                  <th className="w-20 text-xs font-semibold px-3 py-3 text-start" style={{ color: C.primary }}>الساعة</th>
+                  {days.map(date => (
+                    <th key={date} className="px-2 py-3 text-xs font-semibold" style={{ color: date === today ? C.primary : '#6B7280' }}>
+                      {WEEKDAYS[weekdayOf(date)]}
+                      <span
+                        className="w-8 h-8 mx-auto mt-1 flex items-center justify-center rounded-full text-base font-bold"
+                        style={date === today ? { backgroundColor: C.primary, color: '#fff' } : undefined}
+                      >
+                        {Number(date.slice(8))}
+                      </span>
+                      {closed(date) && <span className="block text-[10px] text-gray-400 mt-0.5">إجازة</span>}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {CLINIC_SLOTS.map(slot => (
+                  <tr key={slot} className="border-t" style={{ borderColor: `${C.primarySoft}80` }}>
+                    <td className="px-3 py-2 text-xs text-gray-500 whitespace-nowrap align-top">{formatTime(slot)}</td>
+                    {days.map(date => (
+                      <td
+                        key={date} className="p-1 align-top"
+                        style={{ background: closed(date) ? OFF : date === today ? '#FDF6F0' : undefined }}
+                      >
+                        {cell(date, slot)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
+
+      <Modal open={!!open} onClose={() => setOpen(null)} title={open?.client_name || 'حجز'} width="max-w-sm">
+        {open && (
+          <div className="space-y-3 text-sm" style={{ color: C.text }}>
+            <StatusBadge status={open.status} />
+            <p>{formatDateAr(open.date)} — {formatTime(open.time)}</p>
+            <p>{open.service_name || 'خدمة'}</p>
+            {open.client_phone && (
+              <a href={`tel:${open.client_phone}`} dir="ltr" className="block underline" style={{ textAlign: 'right' }}>{open.client_phone}</a>
+            )}
+            {open.notes && <p className="text-gray-500 whitespace-pre-wrap">{open.notes}</p>}
+            {open.client_id ? (
+              <Link
+                to={`${base}/patients/${open.client_id}`}
+                className="block text-center rounded-xl py-2.5 text-white font-medium"
+                style={{ backgroundColor: C.primary }}
+              >
+                ملف العميلة
+              </Link>
+            ) : (
+              <p className="text-xs text-gray-500">طلب من الموقع — الملف بيتفتح لما يتأكد من «الحجوزات».</p>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }
+
+/** Hatched rather than grey, so a day off never reads as merely past. */
+const OFF = 'repeating-linear-gradient(45deg, #F3F4F6 0 6px, #E5E7EB 6px 8px)'

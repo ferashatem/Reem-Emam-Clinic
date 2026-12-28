@@ -1,23 +1,25 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
-import { signInWithUsername, usernameToEmail } from '../../services/auth'
+import { signInWithUsername } from '../../services/auth'
 import { useAuth } from '../../context/AuthContext'
+import { useInternalScreen } from '../../context/LangContext'
 import { Spinner } from '../../components/ui/Feedback'
 import { C } from '../../theme'
 
 /** Team-only sign in. Clients never log in — they book straight from the site. */
 export default function LoginPage() {
+  useInternalScreen()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const navigate = useNavigate()
-  const { role, loading: authLoading } = useAuth()
+  const { role, loading: authLoading, denied } = useAuth()
 
   useEffect(() => {
     if (authLoading || !role) return
     if (role === 'super_admin') navigate('/super-admin/dashboard', { replace: true })
-    else if (role === 'staff') navigate('/staff/reservations', { replace: true })
+    else if (role === 'staff') navigate('/staff/clinic-day', { replace: true })
     else navigate('/admin/dashboard', { replace: true })
   }, [role, authLoading, navigate])
 
@@ -35,7 +37,7 @@ export default function LoginPage() {
       const code = (err as { code?: string })?.code ?? ''
       // The generic message hides which of the two sides failed — log the real
       // reason so a failing account can be diagnosed instead of guessed at.
-      console.error('Login failed', { email: usernameToEmail(username), code, err })
+      console.error('Login failed', { code })
       if (
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
@@ -123,6 +125,12 @@ export default function LoginPage() {
                 style={{ borderColor: C.primarySoft }}
               />
             </div>
+
+            {denied && (
+              <p role="alert" className="text-sm rounded-xl p-3" style={{ backgroundColor: '#FEE2E2', color: '#991B1B' }}>
+                {denied}
+              </p>
+            )}
 
             <button
               type="submit"

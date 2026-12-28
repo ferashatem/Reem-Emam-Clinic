@@ -1,73 +1,44 @@
-# React + TypeScript + Vite
+# ريم غلو هاوس — موقع ونظام إدارة العيادة
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+موقع عام للحجز + لوحة تحكم للعيادة. React + TypeScript + Vite + Firebase.
 
-Currently, two official plugins are available:
+- شرح النظام وطريقة شغله: [ARCHITECTURE/CLINIC_OPERATIONS.md](ARCHITECTURE/CLINIC_OPERATIONS.md)
+- باقي ملفات `ARCHITECTURE/` بتوصف نسخة قديمة (Next.js) ومش مرجع للكود الحالي.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## التشغيل على جهازك
 
-## React Compiler
+> ⚠️ `npm run dev` بيشتغل على **قاعدة بيانات العيادة الحقيقية**. للتجربة استخدمي الطريقة المحلية دي.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+محتاج Node 22+ و Java 21+ و Firebase CLI.
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+npm run emulators     # نافذة أولى: قاعدة بيانات وتخزين وهميين على الجهاز
+npm run seed:local    # مرة واحدة: داتا تجربة
+npm run dev:local     # نافذة تانية: الموقع
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+حسابات التجربة (محلية بس، الباسورد `local-1234`): `owner@local.test`، `doctor@local.test`، `desk@local.test`.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## الفحوصات
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+| الأمر | بيفحص إيه |
+|---|---|
+| `npm run typecheck` / `npm run lint` | الكود نفسه |
+| `npm test` | الحسابات والـ validation |
+| `npm run test:emulator` | الفلوس والحجز والصلاحيات على قاعدة وهمية (بيشغّلها لوحده) |
+| `npm run test:live` | نفس اللي فوق لو `npm run emulators` شغال |
+
+## النشر
+
+الكود والقواعد **لازم ينزلوا مع بعض**: النسخة الجديدة بتكتب حقول القواعد القديمة ما تعرفهاش، والعكس.
+
+```bash
+npm run build
+firebase deploy --only firestore:rules,storage,hosting --project reem-emam
 ```
+
+قبلها: نسخة احتياطية من Firestore، والنشر في وقت العيادة فيه قافلة.
+قواعد التخزين بتقرا صلاحية المستخدم من Firestore، فأول نشر ممكن يطلب الموافقة على إذن الربط بينهم.
+
+بعدها من «الإعدادات»: تليفون العيادة وعنوانها، لينك تقييم جوجل، أسماء الشركاء لكل فرع، وأيام الإجازة.

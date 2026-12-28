@@ -75,12 +75,12 @@ export function toNumber(value: unknown): number {
 }
 
 export function formatPrice(price: unknown): string {
-  return `${toNumber(price).toLocaleString('ar-EG')} جنيه`
+  return `${toNumber(price).toLocaleString('ar-EG-u-nu-latn')} جنيه`
 }
 
 /** Compact money for tables and stat cards. */
 export function formatMoney(price: unknown): string {
-  return `${toNumber(price).toLocaleString('ar-EG')} ج`
+  return `${toNumber(price).toLocaleString('ar-EG-u-nu-latn')} ج`
 }
 
 export function formatPhone(phone: string): string {

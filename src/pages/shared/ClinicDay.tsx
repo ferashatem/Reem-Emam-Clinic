@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { useForm } from 'react-hook-form'
 import toast from 'react-hot-toast'
 import {
-  updateReservation, getClientById, createSessionReport,
-  getReservationsByClient, getSessionReportsByClient, getPaymentsByClient,
-  getActiveServices,
+  getClientById, getPaymentsByClient, getReservationsByClient, getServices, getSessionReportsByClient,
 } from '../../services/firestore'
+import { confirmReservation, setReservationStatus } from '../../services/booking'
+import { getConsents, getTreatmentsByClient } from '../../services/clinical'
+import { getClientPackages } from '../../services/packages'
 import { useAuth } from '../../context/AuthContext'
 import { useLoader, messageFor } from '../../hooks/useLoader'
 import { useLiveReservations } from '../../hooks/useLiveReservations'
@@ -15,9 +15,17 @@ import Modal from '../../components/ui/Modal'
 import PageHeader from '../../components/ui/PageHeader'
 import EmptyState from '../../components/ui/EmptyState'
 import StatusBadge from '../../components/ui/StatusBadge'
+import { BranchPill } from '../../components/ui/Pills'
+import { useConfirm } from '../../components/ui/ConfirmDialog'
+import ConsentModal from '../../components/clinical/ConsentModal'
+import MedicalProfileForm from '../../components/clinical/MedicalProfileForm'
+import ReportBody from '../../components/clinical/ReportBody'
+import ReportModal from '../../components/clinical/ReportModal'
+import SafetyAlerts from '../../components/clinical/SafetyAlerts'
+import TreatmentForm from '../../components/clinical/TreatmentForm'
 import CloseSessionSheet from '../../components/session/CloseSessionSheet'
 import { LoadingBlock, ErrorState } from '../../components/ui/Feedback'
-import { Field, Input, Textarea, Button } from '../../components/ui/Form'
+import { Button, Field, Input, Textarea } from '../../components/ui/Form'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Box from '@mui/material/Box'
@@ -36,33 +44,60 @@ import PaymentsRounded from '@mui/icons-material/PaymentsRounded'
 import AccessTimeRounded from '@mui/icons-material/AccessTimeRounded'
 import LanguageRounded from '@mui/icons-material/LanguageRounded'
 import PhoneRounded from '@mui/icons-material/PhoneRounded'
+import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded'
 import DescriptionRounded from '@mui/icons-material/DescriptionRounded'
+import DrawRounded from '@mui/icons-material/DrawRounded'
 import FolderSharedRounded from '@mui/icons-material/FolderSharedRounded'
+import MedicalInformationRounded from '@mui/icons-material/MedicalInformationRounded'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
+import { BRANCHES, BRANCH_INFO, branchOfReservation } from '../../utils/branches'
+import { isMedicalOutdated, reactionLabel, type TreatmentSheet } from '../../utils/clinical'
 import {
-  formatDateAr, formatDateShort, formatMoney, formatTime, todayISO, toNumber, toDate,
+  formatDateAr, formatDateShort, formatMoney, formatTime, todayISO, toNumber,
 } from '../../utils/formatters'
-import { dueOf, isPriced, priceLabel } from '../../utils/pricing'
+import { isExpired, sessionsLeft } from '../../utils/packages'
+import { dueOf, isPriced, priceLabel, sumPayments } from '../../utils/pricing'
+import { isLive } from '../../utils/status'
+import { roundMoney } from '../../utils/validators'
 import { pricedService } from '../../utils/services'
 import { slotOf } from '../../utils/slots'
 import { buildWhatsAppLink } from '../../utils/whatsapp'
 import { C } from '../../theme'
-import type { Client, Payment, Reservation, Service, SessionReport } from '../../types'
+import type {
+  Branch, Client, ClientPackage, Consent, Payment, Reservation, Service, SessionReport,
+} from '../../types'
 
 /** Where a patient sits relative to the clock — drives the badge and the sort accent. */
-type Turn = 'now' | 'late' | 'next' | 'done'
+type Turn = 'now' | 'late' | 'next' | 'done' | 'absent'
 
 /** The left card holds two job lists: the day itself, and the money still owed. */
 type SideTab = 'queue' | 'debts'
 
+/** Everything known about whoever is on screen. */
+interface PatientData {
+  clientId: string
+  client: Client | null
+  visits: Reservation[]
+  reports: SessionReport[]
+  payments: Payment[]
+  treatments: TreatmentSheet[]
+  consents: Consent[]
+  packages: ClientPackage[]
+}
+
 export default function ClinicDay() {
-  const { userProfile } = useAuth()
+  const { userProfile, role } = useAuth()
+  // The rules keep session reports between the partners, reading included.
+  const seesReports = role === 'admin' || role === 'super_admin'
   const base = useBasePath()
+  const { confirm, dialog } = useConfirm()
 
   const [date, setDate] = useState(todayISO())
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [sideTab, setSideTab] = useState<SideTab>('queue')
+  const [branch, setBranch] = useState<Branch | 'all'>('all')
+  const panel = useRef<HTMLDivElement>(null)
 
   // The whole page is "who is in the chair right now", so the clock has to move.
   const [clock, setClock] = useState(() => new Date().toTimeString().slice(0, 5))
@@ -71,8 +106,9 @@ export default function ClinicDay() {
     return () => clearInterval(id)
   }, [])
 
-  // Needed to price a session: the listed price the total opens on.
-  const services = useLoader(() => getActiveServices(), [])
+  // Needed to price a session: the listed price the total opens on. Hidden
+  // services too — a booking made before one was hidden still has its price.
+  const services = useLoader(() => getServices(), [])
 
   /**
    * The day on screen, live. One open query on one date: the dozen rows are
@@ -97,77 +133,79 @@ export default function ClinicDay() {
   }
   const isToday = date === todayISO()
 
-  const queue = useMemo(() => {
-    const list = (day.data ?? []).filter(r => r.status !== 'cancelled')
-    return list.sort((a, b) => (a.time ?? '').localeCompare(b.time ?? ''))
-  }, [day.data])
+  const ofBranch = (r: Reservation) =>
+    branch === 'all' || branchOfReservation(r, services.data ?? []) === branch
+
+  /** No-shows stay listed, dimmed — the desk still has to call them. */
+  const everyone = (day.data ?? []).filter(r => r.status !== 'cancelled')
+  const queue = everyone.filter(ofBranch).sort((a, b) => (a.time ?? '').localeCompare(b.time ?? ''))
 
   /**
    * Every session that still owes money — today's first, in the order the
    * patients sat in the chair, then whatever is left over from earlier days.
    * This is the assistant's job list, so it has to include the day on screen.
    */
-  const debts = useMemo(() => {
-    return (ledger.data ?? [])
-      .filter(r =>
-        r.status !== 'cancelled' &&
-        r.status !== 'pending' &&
-        (r.date ?? '') <= todayISO() &&
-        dueOf(r) > 0
-      )
-      .sort((a, b) => {
-        // The day being viewed comes first; older debts trail behind it.
-        const onDate = (r: Reservation) => (r.date === date ? 0 : 1)
-        return onDate(a) - onDate(b) || `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
-      })
-  }, [ledger.data, date])
-
-  const debtsTotal = useMemo(() => debts.reduce((s, r) => s + dueOf(r), 0), [debts])
+  const debts = (ledger.data ?? [])
+    .filter(r => isLive(r) && r.status !== 'pending' && (r.date ?? '') <= todayISO() && dueOf(r) > 0 && ofBranch(r))
+    .sort((a, b) => {
+      // The day being viewed comes first; older debts trail behind it.
+      const onDate = (r: Reservation) => (r.date === date ? 0 : 1)
+      return onDate(a) - onDate(b) || `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+    })
+  const debtsTotal = roundMoney(debts.reduce((s, r) => s + dueOf(r), 0))
 
   /**
    * Whose turn it is: the booking sitting on the current hour, and if that hour
    * is empty (or the day isn't today) the earliest one still not finished —
    * a 9:00 session never marked done is still the doctor's next job at 10:15.
    */
-  const currentId = useMemo(() => {
-    const waiting = queue.filter(r => r.status !== 'completed')
-    if (waiting.length === 0) return null
-    if (!isToday) return waiting[0].id
-    const nowSlot = slotOf(clock)
-    return (waiting.find(r => slotOf(r.time) === nowSlot) ?? waiting[0]).id
-  }, [queue, isToday, clock])
+  const waiting = queue.filter(r => isLive(r) && r.status !== 'completed')
+  const currentId = (
+    (isToday && waiting.find(r => slotOf(r.time) === slotOf(clock))) || waiting[0]
+  )?.id ?? null
 
   function turnOf(r: Reservation): Turn {
     if (r.status === 'completed') return 'done'
+    if (r.status === 'no_show') return 'absent'
     if (r.id === currentId) return isToday && slotOf(r.time) === slotOf(clock) ? 'now' : 'late'
     if (isToday && (r.time ?? '') < clock) return 'late'
     return 'next'
   }
 
-  const selected = useMemo(
-    () => queue.find(r => r.id === pickedId) ?? queue.find(r => r.id === currentId) ?? null,
-    [queue, pickedId, currentId]
-  )
+  const selected = queue.find(r => r.id === pickedId) ?? queue.find(r => r.id === currentId) ?? null
 
-  const counts = useMemo(() => {
-    const done = queue.filter(r => r.status === 'completed').length
-    // Only priced sessions owe anything — the rest have no total to owe against.
-    const due = queue.reduce((s, r) => s + dueOf(r), 0)
-    return { total: queue.length, done, left: queue.length - done, due }
-  }, [queue])
+  const live = queue.filter(isLive)
+  const done = live.filter(r => r.status === 'completed').length
+  // Only priced sessions owe anything — the rest have no total to owe against.
+  const dayDue = roundMoney(live.reduce((s, r) => s + dueOf(r), 0))
+  const bothLines = branch === 'all' ? ' (الفرعين)' : ''
+
+  function pick(id: string) {
+    setPickedId(id)
+    // On a phone the file sits above the list, off screen.
+    if (window.matchMedia('(max-width: 1023px)').matches) {
+      panel.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }
+  }
 
   // ─── The selected patient's file — pulled only for who's on screen ─────────
   const clientId = selected?.client_id ?? ''
-  const file = useLoader(async () => {
+  const file = useLoader<PatientData | null>(async () => {
     if (!clientId) return null
-    const [client, visits, reports, payments] = await Promise.all([
+    const [client, visits, reports, payments, treatments, consents, packages] = await Promise.all([
       getClientById(clientId) as Promise<Client | null>,
       getReservationsByClient(clientId),
-      getSessionReportsByClient(clientId),
+      seesReports ? getSessionReportsByClient(clientId) : Promise.resolve([]),
       getPaymentsByClient(clientId),
+      getTreatmentsByClient(clientId),
+      getConsents(clientId),
+      getClientPackages(clientId),
     ])
-    return { client, visits, reports, payments }
-  }, [clientId])
+    return { clientId, client, visits, reports, payments, treatments, consents, packages }
+  }, [clientId, seesReports])
+  // The loader still holds the last patient for a beat after switching: her
+  // alerts must never show under somebody else's name.
+  const patient = file.data?.clientId === clientId ? file.data : null
 
   /** Price and payment both happen in one sheet — see CloseSessionSheet. */
   const [closing, setClosing] = useState<Reservation | null>(null)
@@ -175,7 +213,7 @@ export default function ClinicDay() {
   async function markConfirmed(r: Reservation) {
     setBusy(true)
     try {
-      await updateReservation(r.id, { status: 'confirmed', admin_id: userProfile?.uid ?? null })
+      await confirmReservation(r, userProfile)
       toast.success('تم تأكيد الحجز ✅')
       day.reload()
       ledger.reload()
@@ -186,22 +224,43 @@ export default function ClinicDay() {
     }
   }
 
-  // ─── Session report ───────────────────────────────────────────────────────
-  // firestore.rules only lets the partners write session_reports — showing the
-  // assistant a button that always fails on permissions would be a dead end.
-  const canWriteReports = userProfile?.role !== 'staff'
-  const [reportFor, setReportFor] = useState<Reservation | null>(null)
-
-  function afterReport() {
-    setReportFor(null)
-    day.reload()
-    file.reload()
+  /** One status change at a time, with the same refusals everywhere. */
+  async function moveTo(r: Reservation, to: 'confirmed' | 'no_show' | 'cancelled', message: string, reason?: string) {
+    setBusy(true)
+    try {
+      await setReservationStatus({ id: r.id, to, reason, actor: userProfile })
+      toast.success(message)
+      setCancelling(null)
+      day.reload()
+      ledger.reload()
+      file.reload()
+    } catch (err) {
+      toast.error(messageFor(err), { duration: 6000 })
+    } finally {
+      setBusy(false)
+    }
   }
+
+  async function markNoShow(r: Reservation) {
+    const ok = await confirm({
+      title: `${r.client_name || 'العميلة'} محضرتش؟`,
+      message: 'ميعادها هيفضى، وهتفضل ظاهرة في الطابور. لو جت بعد كده تقدري ترجّعيها.',
+      confirmLabel: 'محضرتش',
+    })
+    if (ok) await moveTo(r, 'no_show', 'اتسجلت إنها محضرتش')
+  }
+
+  const [cancelling, setCancelling] = useState<Reservation | null>(null)
+  const [writing, setWriting] = useState<{ what: 'sheet' | 'medical' | 'consent' | 'report'; r: Reservation } | null>(null)
+  const stopWriting = () => setWriting(null)
+  const written = () => { setWriting(null); file.reload() }
 
   return (
     // The screen is the frame: the header and the day's numbers stay put, and
     // each column scrolls inside itself instead of pushing the page down.
-    <div className="h-full min-h-0 flex flex-col">
+    // On a phone there is no room for that: the cards stack at their own height
+    // and the page scrolls.
+    <div dir="rtl" className="lg:h-full lg:min-h-0 flex flex-col">
       <PageHeader
         title="يوم العيادة"
         subtitle={`${formatDateAr(date)}${isToday ? ` · الساعة ${formatTime(clock)}` : ''}`}
@@ -210,7 +269,8 @@ export default function ClinicDay() {
             <Input
               type="date"
               value={date}
-              onChange={e => { setDate(e.target.value); setPickedId(null) }}
+              // Cleared, it would ask for every booking there has ever been.
+              onChange={e => { setDate(e.target.value || todayISO()); setPickedId(null) }}
               className="w-auto"
               aria-label="اختاري اليوم"
             />
@@ -226,6 +286,20 @@ export default function ClinicDay() {
         }
       />
 
+      <Stack direction="row" sx={{ gap: 0.75, mb: 1.5, flexWrap: 'wrap' }}>
+        <Chip
+          label={`الكل ${everyone.length}`} onClick={() => setBranch('all')}
+          variant={branch === 'all' ? 'filled' : 'outlined'} color={branch === 'all' ? 'primary' : 'default'}
+        />
+        {BRANCHES.map(b => (
+          <Chip
+            key={b} onClick={() => setBranch(b)}
+            label={`${BRANCH_INFO[b].icon} ${BRANCH_INFO[b].short} ${everyone.filter(r => branchOfReservation(r, services.data ?? []) === b).length}`}
+            variant={branch === b ? 'filled' : 'outlined'} color={branch === b ? 'primary' : 'default'}
+          />
+        ))}
+      </Stack>
+
       {/* Four numbers on one line rather than four cards — the day's shape at a
           glance, without eating the height the queue needs. */}
       <Paper
@@ -239,14 +313,14 @@ export default function ClinicDay() {
           gap: { xs: 1.5, sm: 1 },
         }}
       >
-        <Metric icon={<PeopleAltRounded />} label="حالات اليوم" value={String(counts.total)} />
-        <Metric icon={<TaskAltRounded />} label="خلصت" value={String(counts.done)} color={C.green} />
-        <Metric icon={<HourglassEmptyRounded />} label="فاضل" value={String(counts.left)} color={C.amber} />
+        <Metric icon={<PeopleAltRounded />} label="حالات اليوم" value={String(live.length)} />
+        <Metric icon={<TaskAltRounded />} label="خلصت" value={String(done)} color={C.green} />
+        <Metric icon={<HourglassEmptyRounded />} label="فاضل" value={String(live.length - done)} color={C.amber} />
         <Metric
           icon={<PaymentsRounded />}
-          label="متبقي على المرضى"
-          value={formatMoney(counts.due)}
-          color={counts.due > 0 ? C.amber : C.green}
+          label={`متبقي على المرضى${bothLines}`}
+          value={formatMoney(dayDue)}
+          color={dayDue > 0 ? C.amber : C.green}
         />
       </Paper>
 
@@ -262,13 +336,13 @@ export default function ClinicDay() {
           description="الحجوزات اللي هتتسجل هتظهر هنا بالترتيب"
         />
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] gap-4">
+        <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] gap-4">
           {/* The two job lists, one card, one tab each. The collection list used
               to hang below the fold at the bottom of the page, where nobody
               working the desk ever scrolled to find it. */}
           <Paper
             variant="outlined"
-            className="order-2 lg:order-1 flex flex-col min-h-0 lg:h-full overflow-hidden"
+            className="order-2 lg:order-1 flex flex-col lg:min-h-0 lg:h-full overflow-hidden"
           >
             <MuiTabs
               value={sideTab}
@@ -286,7 +360,7 @@ export default function ClinicDay() {
               />
             </MuiTabs>
 
-            <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 1.25 }}>
+            <Box sx={{ p: 1.25, flex: { lg: 1 }, minHeight: { lg: 0 }, overflowY: { lg: 'auto' } }}>
               {sideTab === 'queue' ? (
                 queue.length === 0 ? (
                   <ListNote text="مفيش حالات في اليوم ده" />
@@ -299,11 +373,17 @@ export default function ClinicDay() {
                         service={serviceFor(r)}
                         turn={turnOf(r)}
                         active={selected?.id === r.id}
-                        onSelect={() => setPickedId(r.id)}
+                        showBranch={branch === 'all'}
+                        branch={branchOfReservation(r, services.data ?? [])}
+                        onSelect={() => pick(r.id)}
                       />
                     ))}
                   </Stack>
                 )
+              ) : ledger.error ? (
+                <ErrorState message={ledger.error} onRetry={ledger.reload} />
+              ) : ledger.loading && !ledger.data ? (
+                <LoadingBlock />
               ) : debts.length === 0 ? (
                 <ListNote text="مفيش فلوس متبقية على حد 🎉" />
               ) : (
@@ -313,7 +393,7 @@ export default function ClinicDay() {
                     direction="row"
                     sx={{ alignItems: 'center', justifyContent: 'space-between', px: 0.5, pb: 0.5 }}
                   >
-                    <span className="text-xs text-gray-500">إجمالي المتبقي</span>
+                    <span className="text-xs text-gray-500">إجمالي المتبقي{bothLines}</span>
                     <span className="text-sm font-bold tabular-nums" style={{ color: C.amber }}>
                       {formatMoney(debtsTotal)}
                     </span>
@@ -334,7 +414,7 @@ export default function ClinicDay() {
           </Paper>
 
           {/* The file of whoever is selected */}
-          <div className="order-1 lg:order-2 min-h-0 lg:h-full lg:overflow-y-auto">
+          <div ref={panel} className="order-1 lg:order-2 min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto">
             {selected ? (
               <PatientPanel
                 key={selected.id}
@@ -343,16 +423,17 @@ export default function ClinicDay() {
                 turn={turnOf(selected)}
                 base={base}
                 busy={busy}
-                loading={file.loading}
+                isLaser={branchOfReservation(selected, services.data ?? []) === 'laser'}
+                seesReports={seesReports}
                 error={file.error}
                 onRetry={file.reload}
-                client={file.data?.client ?? null}
-                visits={file.data?.visits ?? []}
-                reports={file.data?.reports ?? []}
-                payments={file.data?.payments ?? []}
+                data={patient}
                 onConfirm={() => markConfirmed(selected)}
                 onClose={() => setClosing(selected)}
-                onReport={canWriteReports ? () => setReportFor(selected) : undefined}
+                onNoShow={() => { void markNoShow(selected) }}
+                onCancel={() => setCancelling(selected)}
+                onRestore={() => { void moveTo(selected, 'confirmed', 'الحجز رجع ✅') }}
+                onWrite={what => setWriting({ what, r: selected })}
               />
             ) : (
               <Paper variant="outlined" sx={{ p: 4 }}>
@@ -372,14 +453,28 @@ export default function ClinicDay() {
         onSaved={() => { setClosing(null); day.reload(); ledger.reload(); file.reload() }}
       />
 
-      {/* Keyed so every opening starts from a blank form instead of the last one */}
-      <ReportModal
-        key={reportFor?.id ?? 'closed'}
-        reservation={reportFor}
-        adminId={userProfile?.uid ?? null}
-        onClose={() => setReportFor(null)}
-        onSaved={afterReport}
-      />
+      {cancelling && (
+        <CancelModal
+          reservation={cancelling} busy={busy} onClose={() => setCancelling(null)}
+          onSubmit={reason => moveTo(cancelling, 'cancelled', 'تم إلغاء الحجز', reason)}
+        />
+      )}
+      {writing?.what === 'sheet' && (
+        <TreatmentForm
+          clientId={writing.r.client_id} clientName={writing.r.client_name || 'المريضة'} reservation={writing.r}
+          onClose={stopWriting} onSaved={written}
+        />
+      )}
+      {writing?.what === 'medical' && patient?.client && (
+        <MedicalProfileForm client={patient.client} onClose={stopWriting} onSaved={written} />
+      )}
+      {writing?.what === 'consent' && patient?.client && (
+        <ConsentModal client={patient.client} onClose={stopWriting} onSaved={written} />
+      )}
+      {writing?.what === 'report' && (
+        <ReportModal reservation={writing.r} onClose={stopWriting} onSaved={written} />
+      )}
+      {dialog}
     </div>
   )
 }
@@ -391,12 +486,13 @@ const turnStyles: Record<Turn, { label: string; bg: string; color: string; borde
   late: { label: 'مستنية',       bg: '#FEF3C7', color: '#92400E', border: '#FDBA74' },
   next: { label: 'الجاية',       bg: '#FDF6F0', color: '#8B3A52', border: '#F2C4CE' },
   done: { label: 'خلصت',         bg: '#D1FAE5', color: '#065F46', border: '#A7F3D0' },
+  absent: { label: 'محضرتش',     bg: '#F3E8FF', color: '#6B21A8', border: '#E5E7EB' },
 }
 
 function QueueRow({
-  r, service, turn, active, onSelect,
+  r, service, turn, active, branch, showBranch, onSelect,
 }: {
-  r: Reservation; service?: Service | null
+  r: Reservation; service?: Service | null; branch: Branch; showBranch: boolean
   turn: Turn; active: boolean; onSelect: () => void
 }) {
   const style = turnStyles[turn]
@@ -427,7 +523,7 @@ function QueueRow({
         // The selected row is the one the panel is showing — it gets a rail on
         // its own edge rather than a second, heavier border.
         boxShadow: active ? `inset 3px 0 0 ${C.primary}` : 'none',
-        opacity: turn === 'done' ? 0.7 : 1,
+        opacity: turn === 'absent' ? 0.5 : turn === 'done' ? 0.7 : 1,
         p: 1.25,
         '&:hover': { backgroundColor: C.bg },
       }}
@@ -463,7 +559,9 @@ function QueueRow({
               </Box>
             </Tooltip>
           </Stack>
-          <p className="text-xs text-gray-500 truncate">{r.service_name || 'خدمة'}</p>
+          <p className="text-xs text-gray-500 truncate">
+            {showBranch && <BranchPill branch={branch} className="me-1" />}{r.service_name || 'خدمة'}
+          </p>
           <p className="text-[11px] mt-0.5 tabular-nums truncate" style={{ color: money.color }}>
             {money.text}
           </p>
@@ -519,17 +617,21 @@ function DebtRow({
           <MuiButton size="small" variant="contained" disabled={busy} onClick={onCollect}>
             تحصيل
           </MuiButton>
-          <Tooltip title="الملف الكامل">
-            <MuiButton
-              size="small"
-              variant="outlined"
-              component={Link}
-              to={`${base}/patients/${r.client_id}`}
-              sx={{ minWidth: 0, px: 1 }}
-            >
-              <FolderSharedRounded fontSize="small" />
-            </MuiButton>
-          </Tooltip>
+          {/* The assistant has no patient-file screen to go to. */}
+          {base !== '/staff' && (
+            <Tooltip title="الملف الكامل">
+              <MuiButton
+                size="small"
+                variant="outlined"
+                component={Link}
+                to={`${base}/patients/${r.client_id}`}
+                aria-label="الملف الكامل"
+                sx={{ minWidth: 0, px: 1 }}
+              >
+                <FolderSharedRounded fontSize="small" />
+              </MuiButton>
+            </Tooltip>
+          )}
         </Stack>
       </Stack>
     </Paper>
@@ -544,33 +646,48 @@ interface PanelProps {
   turn: Turn
   base: string
   busy: boolean
-  loading: boolean
+  isLaser: boolean
+  /** Session reports are the partners' alone, to read as well as to write. */
+  seesReports: boolean
   error: string | null
   onRetry: () => void
-  client: Client | null
-  visits: Reservation[]
-  reports: SessionReport[]
-  payments: Payment[]
+  /** Null until this patient's own file has arrived. */
+  data: PatientData | null
   onConfirm: () => void
   onClose: () => void
-  /** Undefined for the assistant — only the partners may write reports. */
-  onReport?: () => void
+  onNoShow: () => void
+  onCancel: () => void
+  onRestore: () => void
+  onWrite: (what: 'sheet' | 'medical' | 'consent' | 'report') => void
 }
 
 function PatientPanel({
-  r, service, turn, base, busy, loading, error, onRetry,
-  client, visits, reports, payments, onConfirm, onClose, onReport,
+  r, service, turn, base, busy, isLaser, seesReports, error, onRetry, data,
+  onConfirm, onClose, onNoShow, onCancel, onRestore, onWrite,
 }: PanelProps) {
+  const client = data?.client ?? null
   const priced = isPriced(r)
   const total = toNumber(r.price_at_booking)
   const paid = toNumber(r.paid_amount)
   const due = dueOf(r)
-  const paymentStatus = r.payment_status ?? (paid <= 0 ? 'unpaid' : paid < total ? 'partial' : 'paid')
   const phone = r.client_phone || client?.phone || ''
+  // A request from the website has no file until it's confirmed.
+  const noFile = !r.client_id
 
-  const previous = visits.filter(v => v.id !== r.id && v.status === 'completed')
-  const lastReport = reports[0]
-  const paidEver = payments.reduce((s, p) => s + toNumber(p.amount), 0)
+  const previous = (data?.visits ?? []).filter(v => v.id !== r.id && v.status === 'completed' && v.date <= r.date)
+  const lastReport = data?.reports.find(rep => rep.reservation_id !== r.id)
+  const sheet = data?.treatments.find(t => t.reservation_id === r.id)
+  const lastSheet = data?.treatments.find(t => t.reservation_id !== r.id && t.date <= r.date)
+  const signed = data?.consents.some(c => !c.revoked_at) ?? false
+  const packages = (data?.packages ?? []).filter(p => p.status === 'active' && !isExpired(p) && sessionsLeft(p) > 0)
+  const medicalStale = !client?.medical || isMedicalOutdated(client.medical)
+
+  const open = r.status === 'confirmed'
+  const happened = open || r.status === 'completed'
+  const started = r.date <= todayISO()
+  // Repricing a closed session is the partners' call, and one taken out of a
+  // package has no price to change.
+  const canClose = started && (open || (r.status === 'completed' && (due > 0 || (seesReports && !r.package_id))))
 
   return (
     <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
@@ -587,7 +704,7 @@ function PatientPanel({
             <p className="text-lg font-bold truncate" style={{ color: C.primary }}>
               {r.client_name || client?.name || 'بدون اسم'}
             </p>
-            <p className="text-xs text-gray-500 mt-0.5 tabular-nums" dir="ltr">{phone || '—'}</p>
+            <p className="text-xs text-gray-500 mt-0.5 tabular-nums text-end" dir="ltr">{phone || '—'}</p>
           </Box>
           <Chip
             label={turnStyles[turn].label}
@@ -603,17 +720,27 @@ function PatientPanel({
         <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.75 }}>
           <MetaChip icon={<AccessTimeRounded />} label={formatTime(r.time)} />
           <MetaChip label={r.service_name || 'خدمة'} />
-          <MetaChip icon={<PaymentsRounded />} label={priceLabel(r, service).text} />
+          <MetaChip icon={<PaymentsRounded />} label={r.package_id ? `من باكدچ ${r.package_name ?? ''}` : priceLabel(r, service).text} />
+          {packages.map(p => (
+            <MetaChip key={p.id} label={`🎁 ${p.name}: فاضل ${sessionsLeft(p)} من ${p.sessions_total}`} />
+          ))}
         </Stack>
       </Box>
 
-      {loading ? (
-        <LoadingBlock />
-      ) : error ? (
+      {error ? (
         <ErrorState message={error} onRetry={onRetry} />
+      ) : !data && !noFile ? (
+        <LoadingBlock />
       ) : (
         <Box sx={{ p: { xs: 2, sm: 2.5 } }}>
           {/* What the doctor must know before touching the laser */}
+          {noFile ? (
+            <Alert severity="info" sx={{ mb: 2.5, borderRadius: 2 }}>
+              طلب من الموقع لسه ما اتأكدش — أول ما تأكديه هيتفتح لها ملف.
+            </Alert>
+          ) : (
+            <SafetyAlerts medical={client?.medical} onEdit={client ? () => onWrite('medical') : undefined} className="mb-5" />
+          )}
           {client?.notes && (
             <Alert severity="warning" sx={{ mb: 2.5, borderRadius: 2 }}>
               <span className="text-sm leading-relaxed whitespace-pre-line">{client.notes}</span>
@@ -628,25 +755,27 @@ function PatientPanel({
             }}
           >
             <Detail label="السن" value={client?.age ? `${client.age} سنة` : '—'} />
-            <Detail label="نوع البشرة" value={client?.skin_type || '—'} />
+            <Detail label="نوع البشرة" value={client?.skin_type || (client?.medical?.fitzpatrick ? `فيتزباتريك ${client.medical.fitzpatrick}` : '—')} />
             <Detail label="جلسات سابقة" value={`${previous.length}`} />
-            <Detail label="إجمالي دفعت" value={formatMoney(paidEver)} />
+            <Detail label="إجمالي دفعت (الفرعين)" value={formatMoney(sumPayments(data?.payments ?? []))} />
           </Box>
 
           <Divider sx={{ my: 2.5 }} />
 
           {/* Today's booking */}
           <SectionTitle
-            title="جلسة النهاردة"
+            title={r.date === todayISO() ? 'جلسة النهاردة' : 'الجلسة'}
             trailing={
               <Stack direction="row" spacing={0.75}>
                 <StatusBadge status={r.status} />
-                {priced && <StatusBadge status={paymentStatus} />}
+                {priced && !r.package_id && <StatusBadge status={r.payment_status ?? 'unpaid'} />}
               </Stack>
             }
           />
           <Box sx={{ borderRadius: 2, backgroundColor: C.bg, p: 1.75 }}>
-            {priced ? (
+            {r.package_id ? (
+              <p className="text-sm">اتحسبت من باكدچ «{r.package_name}»</p>
+            ) : priced ? (
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 2 }}>
                 <Detail label="الإجمالي" value={formatMoney(total)} />
                 <Detail label="مدفوع" value={formatMoney(paid)} />
@@ -654,7 +783,10 @@ function PatientPanel({
               </Box>
             ) : (
               <p className="text-sm text-gray-500">
-                لسه متسعّرتش — اقفلي الجلسة من «إنهاء الجلسة» وسجّلي الإجمالي.
+                {paid > 0 && <>مدفوع عربون {formatMoney(paid)}. </>}
+                {open
+                  ? 'لسه متسعّرتش — اقفلي الجلسة من «إنهاء الجلسة» وسجّلي الإجمالي.'
+                  : r.status === 'no_show' ? 'محضرتش الميعاد ده.' : 'مستنية التأكيد.'}
               </p>
             )}
             {r.notes && (
@@ -675,10 +807,15 @@ function PatientPanel({
               <p className="text-xs text-gray-500 mb-1.5">
                 {formatDateShort(previous[0].date)} · {previous[0].service_name || 'خدمة'}
               </p>
-              {lastReport ? (
-                <ReportSummary report={lastReport} />
-              ) : (
-                <p className="text-sm text-gray-400">مفيش تقرير متسجل على الجلسة اللي فاتت</p>
+              {lastSheet && (
+                <p className="text-sm mb-2">
+                  ✨ {formatDateShort(lastSheet.date)}: {lastSheet.areas.map(a => a.area).join('، ')}
+                  {lastSheet.device_name && ` · ${lastSheet.device_name}`} · {reactionLabel(lastSheet.reaction)}
+                  {lastSheet.reaction_notes && ` — ${lastSheet.reaction_notes}`}
+                </p>
+              )}
+              {lastReport ? <ReportBody report={lastReport} /> : !lastSheet && (
+                <p className="text-sm text-gray-400">مفيش تفاصيل متسجلة على الجلسة اللي فاتت</p>
               )}
             </Paper>
           )}
@@ -688,39 +825,60 @@ function PatientPanel({
           {/* What she does now — closing the session is the whole job, so it
               gets the full-width primary button and everything else is quiet. */}
           <Stack spacing={1.25}>
-            <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onClose}>
-              {!priced
-                ? 'إنهاء الجلسة وتسجيل السعر'
-                : due > 0
-                  ? `تحصيل ${formatMoney(due)}`
-                  : 'تعديل الجلسة'}
-            </MuiButton>
+            {canClose && (
+              <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onClose}>
+                {!priced ? 'إنهاء الجلسة وتسجيل السعر' : due > 0 ? `تحصيل ${formatMoney(due)}` : 'تعديل الجلسة'}
+              </MuiButton>
+            )}
+            {r.status === 'pending' && (
+              <MuiButton variant="contained" color="success" size="large" fullWidth disabled={busy} onClick={onConfirm}>
+                تأكيد الحجز
+              </MuiButton>
+            )}
+            {r.status === 'no_show' && (
+              <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onRestore}>
+                جت — رجّعي الحجز
+              </MuiButton>
+            )}
 
             <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-              {r.status === 'pending' && (
-                <MuiButton variant="contained" color="success" disabled={busy} onClick={onConfirm}>
-                  تأكيد الحجز
+              {client && isLaser && happened && started && (
+                <MuiButton variant="outlined" startIcon={<AutoAwesomeRounded />} disabled={busy} onClick={() => onWrite('sheet')}>
+                  شيت الليزر{sheet ? ' ✓' : ''}
                 </MuiButton>
               )}
-              {onReport && (
+              {client && (
                 <MuiButton
-                  variant="outlined"
-                  startIcon={<DescriptionRounded />}
-                  disabled={busy}
-                  onClick={onReport}
+                  variant="outlined" color={medicalStale ? 'warning' : 'primary'}
+                  startIcon={<MedicalInformationRounded />} disabled={busy} onClick={() => onWrite('medical')}
                 >
+                  الملف الطبي
+                </MuiButton>
+              )}
+              {client && (
+                <MuiButton
+                  variant="outlined" color={signed ? 'primary' : 'warning'}
+                  startIcon={<DrawRounded />} disabled={busy} onClick={() => onWrite('consent')}
+                >
+                  {signed ? 'موافقة ✓' : 'موافقة'}
+                </MuiButton>
+              )}
+              {seesReports && client && happened && started && (
+                <MuiButton variant="outlined" startIcon={<DescriptionRounded />} disabled={busy} onClick={() => onWrite('report')}>
                   تقرير الجلسة
                 </MuiButton>
               )}
-              <MuiButton
-                variant="outlined"
-                startIcon={<FolderSharedRounded />}
-                component={Link}
-                to={`${base}/patients/${r.client_id}`}
-              >
-                الملف الكامل
-              </MuiButton>
-              {phone && (
+              {base !== '/staff' && client && (
+                <MuiButton
+                  variant="outlined"
+                  startIcon={<FolderSharedRounded />}
+                  component={Link}
+                  to={`${base}/patients/${r.client_id}`}
+                >
+                  الملف الكامل
+                </MuiButton>
+              )}
+              {buildWhatsAppLink(phone, '') && (
                 <MuiButton
                   variant="outlined"
                   color="success"
@@ -732,6 +890,12 @@ function PatientPanel({
                   واتساب
                 </MuiButton>
               )}
+              {open && started && (
+                <MuiButton color="secondary" disabled={busy} onClick={onNoShow}>محضرتش</MuiButton>
+              )}
+              {r.status !== 'completed' && (
+                <MuiButton color="error" disabled={busy} onClick={onCancel}>إلغاء الحجز</MuiButton>
+              )}
             </Stack>
           </Stack>
         </Box>
@@ -740,144 +904,28 @@ function PatientPanel({
   )
 }
 
-function ReportSummary({ report }: { report: SessionReport }) {
-  const medicines = Array.isArray(report.medicines)
-    ? (report.medicines as { name?: string; dosage?: string }[])
-        .map(m => `${m.name ?? ''}${m.dosage ? ` — ${m.dosage}` : ''}`)
-        .filter(Boolean)
-        .join('، ')
-    : (report.medicines as string | undefined)
+// ─── Cancelling ──────────────────────────────────────────────────────────────
 
-  const rows: [string, string | undefined][] = [
-    ['التشخيص', report.diagnosis],
-    ['العلاج', report.treatment],
-    ['الأدوية', medicines],
-    ['ممنوعات', report.prohibited_items],
-    ['الخطوة الجاية', report.next_steps],
-  ]
-  const filled = rows.filter(([, v]) => v && String(v).trim())
-  if (filled.length === 0) return <p className="text-sm text-gray-400">التقرير فاضي</p>
-
-  return (
-    <div className="space-y-2">
-      {filled.map(([label, value]) => (
-        <div key={label}>
-          <p className="text-[11px] text-gray-400">{label}</p>
-          <p className="text-sm leading-relaxed whitespace-pre-line">{value}</p>
-        </div>
-      ))}
-      <p className="text-[11px] text-gray-400">
-        {toDate(report.session_date)?.toLocaleDateString('ar-EG') ?? ''}
-      </p>
-    </div>
-  )
-}
-
-// ─── Report modal ────────────────────────────────────────────────────────────
-
-interface ReportFormValues {
-  diagnosis: string
-  products_used: string
-  next_steps: string
-}
-
-const emptyReport: ReportFormValues = {
-  diagnosis: '', products_used: '', next_steps: '',
-}
-
-function ReportModal({
-  reservation, adminId, onClose, onSaved,
-}: {
-  reservation: Reservation | null
-  adminId: string | null
-  onClose: () => void
-  onSaved: () => void
+function CancelModal({ reservation: r, busy, onClose, onSubmit }: {
+  reservation: Reservation; busy: boolean; onClose: () => void; onSubmit: (reason: string) => void
 }) {
-  const [saving, setSaving] = useState(false)
-  const [alsoComplete, setAlsoComplete] = useState(reservation?.status !== 'completed')
-
-  const { register, handleSubmit, formState: { errors } } = useForm<ReportFormValues>({
-    defaultValues: emptyReport,
-  })
-
-  async function onSubmit(values: ReportFormValues) {
-    if (!reservation) return
-    setSaving(true)
-    try {
-      await createSessionReport({
-        ...values,
-        reservation_id: reservation.id,
-        client_id: reservation.client_id,
-        admin_id: adminId,
-      })
-
-      if (alsoComplete && reservation.status !== 'completed') {
-        await updateReservation(reservation.id, { status: 'completed' })
-      }
-
-      toast.success('تم حفظ تقرير الجلسة ✅')
-      onSaved()
-    } catch (err) {
-      toast.error(messageFor(err))
-    } finally {
-      setSaving(false)
-    }
+  const [reason, setReason] = useState('')
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    onSubmit(reason)
   }
-
-  const fields: { name: keyof ReportFormValues; label: string; hint?: string; required?: boolean }[] = [
-    { name: 'diagnosis', label: 'التشخيص', required: true, hint: 'حالة البشرة النهاردة' },
-    { name: 'products_used', label: 'المنتجات المستخدمة' },
-    { name: 'next_steps', label: 'الخطوات الجاية', hint: 'موعد الجلسة الجاية أو المتابعة' },
-  ]
-
   return (
-    <Modal
-      open={!!reservation}
-      onClose={onClose}
-      title={reservation ? `تقرير جلسة — ${reservation.client_name || 'المريضة'}` : ''}
-      width="max-w-2xl"
-    >
-      {reservation && (
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-          <p className="text-xs text-gray-500 rounded-xl p-3" style={{ backgroundColor: C.bg }}>
-            {formatDateAr(reservation.date)} · {formatTime(reservation.time)} ·{' '}
-            {reservation.service_name || 'خدمة'}
-          </p>
-
-          {fields.map(({ name, label, hint, required }) => (
-            <Field
-              key={name}
-              label={label}
-              hint={hint}
-              required={required}
-              error={errors[name]?.message}
-            >
-              <Textarea
-                {...register(name, required ? { required: 'اكتبي التشخيص' } : undefined)}
-                invalid={!!errors[name]}
-                rows={name === 'diagnosis' ? 3 : 2}
-              />
-            </Field>
-          ))}
-
-          {reservation.status !== 'completed' && (
-            <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={alsoComplete}
-                onChange={e => setAlsoComplete(e.target.checked)}
-                className="w-4 h-4 accent-[#8B3A52]"
-              />
-              سجّلي الجلسة كمنتهية كمان
-            </label>
-          )}
-
-          <div className="flex gap-3 pt-1">
-            <Button type="submit" loading={saving} className="flex-1">حفظ التقرير</Button>
-            <Button type="button" variant="outline" className="flex-1" onClick={onClose}>رجوع</Button>
-          </div>
-        </form>
-      )}
+    <Modal open onClose={() => { if (!busy) onClose() }} title={`إلغاء حجز ${r.client_name ?? ''}`} width="max-w-sm">
+      <form onSubmit={submit} className="space-y-4">
+        <p className="text-sm text-gray-600">{formatDateAr(r.date)} · {formatTime(r.time)} — الميعاد هيفضى لحد تاني.</p>
+        <Field label="السبب" hint="اختياري — بيتسجل مع الإلغاء">
+          <Textarea aria-label="السبب" rows={2} maxLength={200} value={reason} onChange={e => setReason(e.target.value)} />
+        </Field>
+        <div className="flex gap-3">
+          <Button type="submit" variant="danger" loading={busy} className="flex-1">إلغاء الحجز</Button>
+          <Button type="button" variant="outline" disabled={busy} className="flex-1" onClick={onClose}>رجوع</Button>
+        </div>
+      </form>
     </Modal>
   )
 }
@@ -905,7 +953,7 @@ function Metric({ icon, label, value, color = C.primary }: {
         {icon}
       </Box>
       <Box sx={{ minWidth: 0 }}>
-        <p className="text-[11px] text-gray-500 leading-tight truncate">{label}</p>
+        <p className="text-[11px] text-gray-500 leading-tight">{label}</p>
         <p className="text-base font-bold leading-tight tabular-nums truncate" style={{ color }}>
           {value}
         </p>

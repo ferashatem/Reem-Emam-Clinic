@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { onAuthStateChanged } from 'firebase/auth'
+import { onAuthStateChanged, signOut } from 'firebase/auth'
+import { doc, onSnapshot } from 'firebase/firestore'
 import type { User } from 'firebase/auth'
-import { auth } from '../services/firebase'
-import { getUserById } from '../services/firestore'
+import { auth, db } from '../services/firebase'
 
 /**
  * Only clinic team members have accounts. Clients book from the public site
@@ -27,6 +27,8 @@ interface AuthContextType {
   userProfile: UserProfile | null
   loading: boolean
   role: 'super_admin' | 'admin' | 'staff' | null
+  /** Signed in, but not let in — and the reason to show her. */
+  denied: string | null
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -34,6 +36,7 @@ const AuthContext = createContext<AuthContextType>({
   userProfile: null,
   loading: true,
   role: null,
+  denied: null,
 })
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -41,8 +44,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null)
   const [loading, setLoading] = useState(true)
 
+  const [denied, setDenied] = useState<string | null>(null)
+
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    let stopProfile: (() => void) | undefined
+
+    const unsub = onAuthStateChanged(auth, user => {
+      stopProfile?.()
+      stopProfile = undefined
       setFirebaseUser(user)
 
       if (!user) {
@@ -51,19 +60,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      try {
-        // Team docs live at /users/{uid} — created by the super admin.
-        const profile = await getUserById(user.uid) as TeamProfile | null
-        setUserProfile(profile ?? null)
-      } catch (err) {
-        console.error('AuthContext: failed to load profile', err)
-        setUserProfile(null)
-      } finally {
-        setLoading(false)
-      }
+      setLoading(true)
+      setDenied(null)
+      // Watched rather than read once: an account the owner disables has to lose
+      // the screens it already has open, not just the next sign-in.
+      stopProfile = onSnapshot(
+        doc(db, 'users', user.uid),
+        snap => {
+          // Offline, a missing cache entry looks like a missing account. It isn't.
+          if (!snap.exists() && snap.metadata.fromCache) {
+            setUserProfile(null)
+            setDenied('مفيش اتصال بالإنترنت — حدّثي الصفحة لما يرجع')
+            setLoading(false)
+            return
+          }
+          const profile = snap.exists()
+            ? ({ id: snap.id, ...snap.data() } as TeamProfile & { deleted_at?: unknown })
+            : null
+          const ok = !!profile && profile.is_active === true && profile.deleted_at == null
+          if (ok) setDenied(null)
+          setUserProfile(ok ? { ...profile, uid: user.uid } : null)
+          setLoading(false)
+          if (!ok) {
+            setDenied(profile ? 'الحساب ده موقوف — كلمي المدير العام' : 'الحساب ده مش متسجل في الفريق')
+            void signOut(auth)
+          }
+        },
+        err => {
+          console.error('AuthContext: failed to load profile', err)
+          setUserProfile(null)
+          setDenied('معرفناش نحمّل بيانات الحساب — اتأكدي من الإنترنت وحاولي تاني')
+          setLoading(false)
+        }
+      )
     })
 
-    return unsub
+    return () => { stopProfile?.(); unsub() }
   }, [])
 
   return (
@@ -73,6 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         userProfile,
         loading,
         role: userProfile?.role ?? null,
+        denied,
       }}
     >
       {children}
@@ -80,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   return useContext(AuthContext)
 }

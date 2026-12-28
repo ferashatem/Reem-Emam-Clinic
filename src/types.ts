@@ -28,12 +28,36 @@ export interface TeamMember {
  */
 export type Branch = 'laser' | 'consult'
 
-export type ReservationStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled'
+export type ReservationStatus = 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid'
 export type PaymentMethod = 'cash' | 'instapay' | 'wallet' | 'card'
 export type ExpenseCategory =
   | 'electricity' | 'water' | 'rent' | 'salaries'
   | 'supplies' | 'maintenance' | 'marketing' | 'other'
+
+/** What she must be asked before a laser is pointed at her. */
+export interface MedicalProfile {
+  /** Fitzpatrick phototype, 1–6 — what the safe energy range hangs on. */
+  fitzpatrick?: number | null
+  pregnant?: boolean
+  breastfeeding?: boolean
+  /** Roaccutane and friends, now or within the last six months. */
+  isotretinoin?: boolean
+  photosensitizing_meds?: boolean
+  keloid_history?: boolean
+  epilepsy?: boolean
+  pacemaker?: boolean
+  diabetes?: boolean
+  herpes_history?: boolean
+  active_skin_infection?: boolean
+  recent_tan?: boolean
+  allergies?: string
+  current_medications?: string
+  chronic_conditions?: string
+  updated_at?: Timestamp
+  updated_by?: string
+  updated_by_name?: string
+}
 
 export interface Client {
   id: string
@@ -45,6 +69,7 @@ export interface Client {
   skin_type?: string
   source?: string
   notes?: string
+  medical?: MedicalProfile | null
   created_at?: Timestamp
   deleted_at?: Timestamp | null
 }
@@ -115,12 +140,38 @@ export interface Reservation {
   admin_id?: string | null
   booked_by?: 'client' | 'staff' | 'admin'
   reviewed?: boolean
+  /** The payment that last moved `paid_amount` — the rules check the two agree. */
+  last_payment_id?: string | null
+  /** Set when the session was taken out of a prepaid package instead of charged. */
+  package_id?: string | null
+  package_name?: string | null
+  /** What came off the listed price, and why. */
+  discount?: number
+  discount_reason?: string
+  /** Who actually did the session — what the performance report counts. */
+  performed_by?: string | null
+  performed_by_name?: string | null
+  completed_at?: Timestamp | null
+  cancel_reason?: string
   created_at?: Timestamp
   deleted_at?: Timestamp | null
 }
 
+/**
+ * `payment` is money in, `refund` is money handed back. `amount` is positive on
+ * both — always total them through `signedAmount` (utils/pricing), never by
+ * adding `amount` up directly.
+ */
+export type PaymentKind = 'payment' | 'refund'
+
 export interface Payment {
   id: string
+  /** Absent = `payment`; refunds came later. */
+  kind?: PaymentKind
+  /** Set when the money is for a package rather than for one session. */
+  package_id?: string | null
+  delete_reason?: string
+  deleted_by_name?: string
   /** Which line's books this money lands in. Absent = `laser`. */
   branch?: Branch
   client_id: string
@@ -178,6 +229,8 @@ export interface MonthlyClosing {
   closed_by?: string
   closed_by_name?: string
   closed_at?: Timestamp
+  /** While true, nothing dated in this month may be added, edited or voided. */
+  locked?: boolean
 }
 
 export interface SessionReport {
@@ -195,4 +248,244 @@ export interface SessionReport {
   photos?: string[]
   session_date?: Timestamp
   created_at?: Timestamp
+}
+
+// ─── Packages (الباكدجات) ────────────────────────────────────────────────────
+
+/** Something the clinic sells: N sessions of these services for one price. */
+export interface PackageTemplate {
+  id: string
+  name: string
+  branch: Branch
+  /** Main services it covers. A type under one of them is covered with it. */
+  service_ids: string[]
+  sessions: number
+  price: number
+  /** Days from the sale until it lapses. 0 = never. */
+  validity_days: number
+  description?: string
+  is_active: boolean
+  created_at?: Timestamp
+  deleted_at?: Timestamp | null
+}
+
+export type ClientPackageStatus = 'active' | 'finished' | 'cancelled'
+
+/** One sold package. Name, services and price are pinned at the sale. */
+export interface ClientPackage {
+  id: string
+  client_id: string
+  client_name: string
+  template_id: string | null
+  name: string
+  branch: Branch
+  service_ids: string[]
+  sessions_total: number
+  sessions_used: number
+  price: number
+  paid_amount: number
+  payment_status: PaymentStatus
+  last_payment_id?: string | null
+  last_reservation_id?: string | null
+  sold_at: string           // YYYY-MM-DD
+  expires_at: string | null // YYYY-MM-DD, last valid day
+  status: ClientPackageStatus
+  cancel_reason?: string
+  sold_by?: string
+  sold_by_name?: string
+  created_at?: Timestamp
+  deleted_at?: Timestamp | null
+}
+
+// ─── Clinical ────────────────────────────────────────────────────────────────
+
+export type SkinReaction = 'none' | 'mild_redness' | 'edema' | 'burn' | 'blister' | 'hyperpigmentation' | 'other'
+
+/** One body area as it was actually treated. */
+export interface TreatedArea {
+  area: string
+  fluence?: number | null        // J/cm²
+  pulse_width?: number | null    // ms
+  spot_size?: number | null      // mm
+  frequency?: number | null      // Hz
+  shots?: number | null
+}
+
+/** The laser sheet: what the machine was set to, and how the skin took it. */
+export interface TreatmentRecord {
+  id: string
+  client_id: string
+  client_name?: string
+  reservation_id: string | null
+  date: string
+  session_number?: number | null
+  device_id: string | null
+  device_name?: string
+  areas: TreatedArea[]
+  total_shots: number
+  fitzpatrick?: number | null
+  cooling?: string
+  reaction: SkinReaction
+  reaction_notes?: string
+  notes?: string
+  /** Days until she's due back; drives the follow-up it creates. */
+  next_session_days?: number | null
+  photos_before?: string[]
+  photos_after?: string[]
+  operator_id: string
+  operator_name?: string
+  created_at?: Timestamp
+  updated_at?: Timestamp
+  deleted_at?: Timestamp | null
+}
+
+export interface Consent {
+  id: string
+  client_id: string
+  client_name: string
+  title: string
+  /** The exact text she signed — kept even if the clinic's wording changes. */
+  body: string
+  signer_name: string
+  /** PNG data URL of the signature. */
+  signature: string
+  signed_date: string
+  created_by: string
+  created_by_name?: string
+  created_at?: Timestamp
+  revoked_at?: Timestamp | null
+  revoked_by?: string
+}
+
+export type FollowUpStatus = 'open' | 'done' | 'dismissed'
+
+export interface FollowUp {
+  id: string
+  client_id: string
+  client_name: string
+  client_phone: string
+  due_date: string
+  reason: string
+  source: 'treatment' | 'manual' | 'no_show'
+  status: FollowUpStatus
+  contacted_at?: Timestamp | null
+  note?: string
+  /** The day she missed, on a follow-up a no-show opened. */
+  missed_date?: string
+  closed_at?: Timestamp | null
+  closed_by?: string
+  created_by: string
+  created_at?: Timestamp
+}
+
+// ─── Operations ──────────────────────────────────────────────────────────────
+
+export type DeviceStatus = 'active' | 'maintenance' | 'retired'
+
+export interface Device {
+  id: string
+  name: string
+  model?: string
+  serial?: string
+  branch: Branch
+  status: DeviceStatus
+  /** Lifetime shot counter — treatment sheets add to it, nothing lowers it. */
+  shots_count: number
+  /** Counter reading when the current lamp/handpiece went in. */
+  lamp_started_at_shots: number
+  /** Shots the lamp is rated for. 0 = not tracked. */
+  lamp_life_shots: number
+  last_maintenance?: string | null
+  next_maintenance?: string | null
+  notes?: string
+  last_treatment_id?: string | null
+  created_at?: Timestamp
+  deleted_at?: Timestamp | null
+}
+
+export interface DeviceLog {
+  id: string
+  device_id: string
+  kind: 'maintenance' | 'lamp_change' | 'fault' | 'note'
+  date: string
+  description: string
+  cost: number
+  shots_at: number
+  created_by: string
+  created_by_name?: string
+  created_at?: Timestamp
+}
+
+export interface InventoryItem {
+  id: string
+  name: string
+  unit: string
+  branch: Branch
+  quantity: number
+  min_quantity: number
+  unit_cost: number
+  expires_at?: string | null
+  supplier?: string
+  notes?: string
+  last_movement_id?: string | null
+  created_at?: Timestamp
+  deleted_at?: Timestamp | null
+}
+
+export interface StockMovement {
+  id: string
+  item_id: string
+  item_name: string
+  kind: 'in' | 'out' | 'adjust'
+  /** Signed: what the quantity moved by. */
+  delta: number
+  quantity_after: number
+  reason?: string
+  date: string
+  created_by: string
+  created_by_name?: string
+  created_at?: Timestamp
+}
+
+/** End-of-day count of the drawer — one doc per line per day. */
+export interface CashClosing {
+  id: string
+  date: string
+  branch: Branch
+  opening_cash: number
+  /** Cash payments minus cash refunds the system recorded that day. */
+  system_cash: number
+  /** Cash taken out of the drawer for small expenses / handed to the owners. */
+  cash_out: number
+  counted_cash: number
+  difference: number
+  note?: string
+  closed_by: string
+  closed_by_name?: string
+  closed_at?: Timestamp
+  /** Who handed the count in stays on it; a correction signs beside, not over. */
+  corrected_by?: string
+  corrected_by_name?: string
+  corrected_at?: Timestamp
+}
+
+export interface AuditEntry {
+  id: string
+  action: string
+  entity: string
+  entity_id: string
+  /** One readable Arabic line — what happened, to whom, how much. */
+  summary: string
+  actor_id: string
+  actor_name: string
+  at?: Timestamp
+}
+
+/** `settings/public` — the only settings the website may read. */
+export interface PublicSettings {
+  booking_enabled: boolean
+  /** Specific days off, 'YYYY-MM-DD'. */
+  closed_dates: string[]
+  /** Weekly days off, 0 = Sunday … 6 = Saturday. */
+  closed_weekdays: number[]
 }

@@ -46,16 +46,80 @@ service cloud.firestore {
       return value is string && value.size() > 0 && value.size() <= maxLen;
     }
 
+    function isDate(value) {
+      return value is string && value.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isMoney(value) {
+      return value is number && value >= 0 && value <= 1000000;
+    }
+
+    function isBranch(value) {
+      return value in ['laser', 'consult'];
+    }
+
+    // Money is floating point: two sums that agree can differ by a hair.
+    function same(a, b) {
+      return math.abs(a - b) < 0.01;
+    }
+
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Who wrote this can't be somebody else.
+    function signedBy(field) {
+      return request.resource.data[field] == request.auth.uid;
+    }
+
+    // A signed-off month is final: nothing dated in it may be added or changed
+    // until the owner reopens it. The laser centre keeps the bare month as id.
+    function monthOpen(branch, month) {
+      let path = /databases/$(database)/documents/monthly_closings/$(branch == 'consult' ? month + '_consult' : month);
+      return !exists(path) || get(path).data.get('locked', false) != true;
+    }
+
+    // `paid_amount` on a booking or a package may only move together with a
+    // payment that explains it, in the same write. `last_payment_id` names it.
+    function paidMoveIsBacked(linkField, ownId) {
+      let before = resource.data.get('paid_amount', 0);
+      let after = request.resource.data.get('paid_amount', 0);
+      return same(before, after) ||
+        paymentExplains(request.resource.data.last_payment_id, linkField, ownId, after - before);
+    }
+
+    function paymentExplains(paymentId, linkField, ownId, delta) {
+      let path = /databases/$(database)/documents/payments/$(paymentId);
+      let p = getAfter(path).data;
+      return p[linkField] == ownId && same(p.amount, math.abs(delta)) && (
+        // new money in
+        (delta > 0 && !exists(path) && p.kind == 'payment' && p.get('deleted_at', null) == null) ||
+        // money handed back
+        (delta < 0 && !exists(path) && p.kind == 'refund') ||
+        // a payment entered by mistake, struck out
+        (delta < 0 && exists(path) && get(path).data.get('deleted_at', null) == null && p.get('deleted_at', null) != null)
+      );
+    }
+
     // ── Users (team accounts) ────────────────────────────────────────────────
     match /users/{userId} {
       allow read: if isAuth() && request.auth.uid == userId;
-      allow read: if isSuperAdmin();
-      allow create, update, delete: if isSuperAdmin();
+      // The team sees each other: a session records who performed it.
+      allow read: if isTeam();
+      // Nobody can lock the clinic out by demoting or disabling themselves.
+      allow create: if isSuperAdmin() &&
+        request.resource.data.role in ['super_admin', 'admin', 'staff'];
+      allow update: if isSuperAdmin() &&
+        request.resource.data.role in ['super_admin', 'admin', 'staff'] &&
+        (userId != request.auth.uid ||
+          !changed().hasAny(['role', 'is_active', 'deleted_at']));
+      allow delete: if false;
     }
 
     // ── Settings ────────────────────────────────────────────────────────────
     match /settings/{docId} {
-      allow read: if isTeam();
+      // `public` holds days off and the booking switch — the site needs both.
+      allow read: if docId == 'public' || isTeam();
       allow write: if isSuperAdmin();
     }
 
@@ -68,54 +132,112 @@ service cloud.firestore {
     // ── Contact requests — the landing page's "call me back" form ───────────
     match /contact_requests/{docId} {
       allow create: if isShortString(request.resource.data.name, 80) &&
-        isShortString(request.resource.data.phone, 20);
-      allow read: if isAdminOrSuperAdmin();
-      allow update, delete: if isSuperAdmin();
+        isShortString(request.resource.data.phone, 20) &&
+        request.resource.data.keys().size() <= 12;
+      allow read, update: if isAdminOrSuperAdmin();
+      allow delete: if isSuperAdmin();
     }
 
     // ── Patient files — internal only, never exposed to the public site ─────
     match /clients/{clientId} {
-      allow read, create, update: if isTeam();
-      allow delete: if isSuperAdmin();
+      allow read: if isTeam();
+      allow create, update: if isTeam() &&
+        isShortString(request.resource.data.name, 80) &&
+        isShortString(request.resource.data.phone, 20) &&
+        // Hiding a patient's file is the partners' call.
+        (isAdminOrSuperAdmin() || request.resource.data.get('deleted_at', null) == null);
+      allow delete: if false;
     }
 
     // ── Reservations ────────────────────────────────────────────────────────
     match /reservations/{reservationId} {
+      function hourAfter() {
+        let d = request.resource.data;
+        return getAfter(/databases/$(database)/documents/availability/$(d.branch == 'consult' ? d.date + '_consult' : d.date)).data.used[d.time];
+      }
+
+      function clinicTakesBookings() {
+        let path = /databases/$(database)/documents/settings/public;
+        return !exists(path) || (
+          get(path).data.get('booking_enabled', true) == true &&
+          !(request.resource.data.date in get(path).data.get('closed_dates', []))
+        );
+      }
+
       // A public booking request: no account, so it must be a pending request
       // with nothing but the visitor's own details — it cannot be confirmed,
       // priced as paid, or attached to an existing patient file.
       function isPublicBookingRequest() {
-        return request.resource.data.status == 'pending' &&
-          request.resource.data.booked_by == 'client' &&
-          request.resource.data.client_id == null &&
-          request.resource.data.admin_id == null &&
-          request.resource.data.paid_amount == 0 &&
-          request.resource.data.payment_status == 'unpaid' &&
-          // Pricing only happens after the session — a request from the public
-          // site can never arrive carrying a total.
-          request.resource.data.price_at_booking == 0 &&
-          // The line she booked into. It decides which room's hours she takes
-          // and which set of books her money lands in, so it has to be one of
-          // the two we actually run — not free text from the browser.
-          request.resource.data.branch in ['laser', 'consult'] &&
-          isShortString(request.resource.data.client_name, 80) &&
-          isShortString(request.resource.data.client_phone, 20) &&
-          isShortString(request.resource.data.date, 10) &&
-          isShortString(request.resource.data.time, 5) &&
-          request.resource.data.notes is string &&
-          request.resource.data.notes.size() <= 500;
+        let d = request.resource.data;
+        return d.status == 'pending' &&
+          d.booked_by == 'client' &&
+          d.client_id == null &&
+          d.admin_id == null &&
+          d.deleted_at == null &&
+          d.paid_amount == 0 &&
+          d.payment_status == 'unpaid' &&
+          // Pricing only happens after the session.
+          d.price_at_booking == 0 &&
+          d.priced_at == null &&
+          isBranch(d.branch) &&
+          isShortString(d.client_name, 80) &&
+          isShortString(d.client_phone, 20) &&
+          isShortString(d.service_id, 60) &&
+          isDate(d.date) &&
+          d.time.matches('^(09|1[0-9]|20):00$') &&
+          d.notes is string && d.notes.size() <= 500 &&
+          d.keys().size() <= 20;
+      }
+
+      // The hour is claimed in the same write, and still holds 60 minutes.
+      function claimsHerHour() {
+        let d = request.resource.data;
+        return d.duration_minutes is int && d.duration_minutes > 0 &&
+          hourAfter() >= d.duration_minutes && hourAfter() <= 60;
+      }
+
+      function validBooking() {
+        let d = request.resource.data;
+        return d.status in ['pending', 'confirmed', 'completed', 'cancelled', 'no_show'] &&
+          isMoney(d.get('price_at_booking', 0)) &&
+          isMoney(d.get('paid_amount', 0)) &&
+          // Once a session has a price, she can't have paid past it.
+          (d.get('priced_at', null) == null ||
+            d.get('paid_amount', 0) <= d.get('price_at_booking', 0) + 0.01);
+      }
+
+      // Once a session is closed its price and its fate are the partners' call.
+      function closedStaysClosed() {
+        return resource.data.status != 'completed' || isAdminOrSuperAdmin() ||
+          !changed().hasAny(['status', 'price_at_booking', 'priced_at', 'discount',
+            'package_id', 'deleted_at', 'date', 'client_id']);
+      }
+
+      // Money on a booking keeps it from being cancelled or hidden.
+      function paidStaysVisible() {
+        let d = request.resource.data;
+        return d.get('paid_amount', 0) == 0 ||
+          (d.get('deleted_at', null) == null && d.status != 'cancelled');
       }
 
       // Patient names and phones live here — team eyes only.
       allow read: if isTeam();
 
       allow create: if
-        // Team member booking on a client's behalf, tagged with who did it
-        (isTeam() && request.resource.data.admin_id == request.auth.uid) ||
-        isPublicBookingRequest();
+        (isTeam() && signedBy('admin_id') && validBooking() &&
+          isDate(request.resource.data.date) &&
+          isBranch(request.resource.data.branch) &&
+          request.resource.data.paid_amount == 0 &&
+          request.resource.data.status == 'confirmed') ||
+        (isPublicBookingRequest() && claimsHerHour() && clinicTakesBookings());
 
-      allow update: if isTeam();
-      allow delete: if isSuperAdmin();
+      allow update: if isTeam() && validBooking() && closedStaysClosed() &&
+        // Only a write that touches these has to answer for them, so a legacy
+        // booking that already breaks the rule can still be repaired.
+        (!changed().hasAny(['status', 'deleted_at']) || paidStaysVisible()) &&
+        paidMoveIsBacked('reservation_id', reservationId);
+
+      allow delete: if false;
     }
 
     // ── Availability — the day's load, with nobody's name on it ─────────────
@@ -168,15 +290,47 @@ service cloud.firestore {
 
     // ── Timetable ───────────────────────────────────────────────────────────
     match /timetable/{slotId} {
-      allow read: if isTeam();
-      allow create, update: if isTeam();
+      allow read, create, update: if isTeam();
       allow delete: if isSuperAdmin();
     }
 
     // ── Session reports — both partners share the full patient file ─────────
     match /session_reports/{reportId} {
-      allow read: if isAdminOrSuperAdmin();
-      allow create, update: if isAdminOrSuperAdmin();
+      allow read, create, update: if isAdminOrSuperAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Laser sheets — machine settings and how the skin took them ──────────
+    match /treatments/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam() && signedBy('operator_id') &&
+        isDate(request.resource.data.date) &&
+        isShortString(request.resource.data.client_id, 60) &&
+        request.resource.data.areas is list && request.resource.data.areas.size() <= 30;
+      // Whoever wrote it may fix it; hiding one is the partners' call.
+      allow update: if isTeam() &&
+        (isAdminOrSuperAdmin() ||
+          (resource.data.operator_id == request.auth.uid &&
+            !changed().hasAny(['deleted_at', 'operator_id', 'client_id'])));
+      allow delete: if false;
+    }
+
+    // ── Signed consents — evidence, so they are never edited ────────────────
+    match /consents/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam() && signedBy('created_by') &&
+        isShortString(request.resource.data.signer_name, 80) &&
+        isShortString(request.resource.data.signature, 300000) &&
+        isShortString(request.resource.data.body, 10000);
+      allow update: if isAdminOrSuperAdmin() &&
+        changed().hasOnly(['revoked_at', 'revoked_by']);
+      allow delete: if false;
+    }
+
+    match /follow_ups/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam() && signedBy('created_by') && isDate(request.resource.data.due_date);
+      allow update: if isTeam() && request.resource.data.status in ['open', 'done', 'dismissed'];
       allow delete: if isSuperAdmin();
     }
 
@@ -189,39 +343,204 @@ service cloud.firestore {
 
     // ── Payments / collections (التحصيلات) ─────────────────────────────────
     match /payments/{paymentId} {
+      // Every payment is for something, and that something's balance moves with
+      // it. The matching half is checked on the booking / the package.
+      function lands() {
+        let d = request.resource.data;
+        return (d.reservation_id is string && d.get('package_id', null) == null &&
+            getAfter(/databases/$(database)/documents/reservations/$(d.reservation_id)).data.last_payment_id == paymentId) ||
+          (d.package_id is string && d.get('reservation_id', null) == null &&
+            getAfter(/databases/$(database)/documents/client_packages/$(d.package_id)).data.last_payment_id == paymentId);
+      }
+
+      function validPayment() {
+        let d = request.resource.data;
+        return d.amount is number && d.amount > 0 && d.amount <= 1000000 &&
+          d.kind in ['payment', 'refund'] &&
+          d.method in ['cash', 'instapay', 'wallet', 'card'] &&
+          isBranch(d.branch) && isDate(d.date) && d.month == d.date[0:7] &&
+          d.deleted_at == null;
+      }
+
       allow read: if isTeam();
-      allow create: if isTeam() &&
-        request.resource.data.staff_id == request.auth.uid &&
-        request.resource.data.amount is number &&
-        request.resource.data.amount > 0;
-      allow update: if isTeam();
-      allow delete: if isSuperAdmin();
+      allow create: if isTeam() && signedBy('staff_id') && validPayment() &&
+        (request.resource.data.kind == 'payment' || isAdminOrSuperAdmin()) &&
+        monthOpen(request.resource.data.branch, request.resource.data.month) && lands();
+      // A payment is never edited — only struck out, by a partner, with a reason.
+      allow update: if isAdminOrSuperAdmin() &&
+        resource.data.get('deleted_at', null) == null &&
+        changed().hasOnly(['deleted_at', 'deleted_by', 'deleted_by_name', 'delete_reason']) &&
+        isShortString(request.resource.data.delete_reason, 200) &&
+        monthOpen(resource.data.get('branch', 'laser'), resource.data.date[0:7]);
+      allow delete: if false;
+    }
+
+    // ── Packages (الباكدجات) ───────────────────────────────────────────────
+    match /packages/{id} {
+      allow read: if isTeam();
+      allow create, update: if isAdminOrSuperAdmin() &&
+        isShortString(request.resource.data.name, 80) &&
+        isMoney(request.resource.data.price) &&
+        request.resource.data.sessions is int && request.resource.data.sessions > 0;
+      allow delete: if false;
+    }
+
+    match /client_packages/{packageId} {
+      function validPackage() {
+        let d = request.resource.data;
+        return isMoney(d.price) && isMoney(d.paid_amount) && d.paid_amount <= d.price + 0.01 &&
+          d.sessions_total is int && d.sessions_total > 0 &&
+          d.sessions_used is int && d.sessions_used >= 0 && d.sessions_used <= d.sessions_total &&
+          d.status in ['active', 'finished', 'cancelled'];
+      }
+
+      // A session leaves a package only with the visit that used it, and goes
+      // back only when that visit is reopened — by a partner.
+      function sessionMoveIsBacked() {
+        let before = resource.data.sessions_used;
+        let after = request.resource.data.sessions_used;
+        let path = /databases/$(database)/documents/reservations/$(request.resource.data.last_reservation_id);
+        return before == after ||
+          (after == before + 1 && resource.data.status == 'active' &&
+            get(path).data.get('package_id', null) != packageId &&
+            getAfter(path).data.package_id == packageId &&
+            getAfter(path).data.client_id == resource.data.client_id) ||
+          (after == before - 1 && isAdminOrSuperAdmin() &&
+            get(path).data.package_id == packageId &&
+            getAfter(path).data.package_id == null);
+      }
+
+      allow read: if isTeam();
+      allow create: if isTeam() && signedBy('sold_by') && validPackage() &&
+        request.resource.data.sessions_used == 0 &&
+        request.resource.data.status == 'active' &&
+        (request.resource.data.paid_amount == 0 ||
+          paymentExplains(request.resource.data.last_payment_id, 'package_id', packageId, request.resource.data.paid_amount));
+      allow update: if isTeam() && validPackage() &&
+        !changed().hasAny(['client_id', 'sessions_total', 'service_ids', 'branch', 'sold_at', 'sold_by']) &&
+        (isAdminOrSuperAdmin() ||
+          (!changed().hasAny(['price', 'expires_at', 'deleted_at']) &&
+            request.resource.data.status != 'cancelled')) &&
+        paidMoveIsBacked('package_id', packageId) && sessionMoveIsBacked();
+      allow delete: if false;
     }
 
     // ── Expenses (المصاريف) — only the partners touch the books ────────────
     match /expenses/{expenseId} {
+      function validExpense() {
+        let d = request.resource.data;
+        return d.amount is number && d.amount > 0 && d.amount <= 1000000 &&
+          isShortString(d.title, 120) && isDate(d.date) && d.month == d.date[0:7];
+      }
+
       allow read: if isAdminOrSuperAdmin();
-      allow create: if isAdminOrSuperAdmin() &&
-        request.resource.data.amount is number &&
-        request.resource.data.amount > 0;
-      allow update: if isAdminOrSuperAdmin();
-      allow delete: if isSuperAdmin();
+      allow create: if isAdminOrSuperAdmin() && validExpense() &&
+        monthOpen(request.resource.data.get('branch', 'laser'), request.resource.data.month);
+      allow update: if isAdminOrSuperAdmin() && validExpense() &&
+        monthOpen(resource.data.get('branch', 'laser'), resource.data.date[0:7]) &&
+        monthOpen(request.resource.data.get('branch', 'laser'), request.resource.data.month);
+      allow delete: if false;
     }
 
     // ── Monthly closing (الجرد الشهري) ─────────────────────────────────────
     // Keyed `{YYYY-MM}` for the laser centre and `{YYYY-MM}_consult` for the
-    // clinic — each line signs off its own month, so the month alone is no
-    // longer unique.
+    // clinic — each line signs off its own month.
     match /monthly_closings/{closingId} {
       allow read: if isAdminOrSuperAdmin();
-      allow create, update: if isAdminOrSuperAdmin();
-      allow delete: if isSuperAdmin();
+      allow create: if isAdminOrSuperAdmin();
+      allow update: if isSuperAdmin() ||
+        (isAdmin() && resource.data.get('locked', false) != true);
+      allow delete: if false;
+    }
+
+    // ── The drawer at the end of the day ────────────────────────────────────
+    match /cash_closings/{id} {
+      allow read: if isTeam();
+      function addsUp() {
+        let d = request.resource.data;
+        return isDate(d.date) && isBranch(d.branch) &&
+          id == (d.branch == 'consult' ? d.date + '_consult' : d.date) &&
+          isMoney(d.counted_cash) && isMoney(d.opening_cash) && isMoney(d.cash_out) &&
+          d.system_cash is number &&
+          same(d.difference, d.counted_cash - (d.opening_cash + d.system_cash - d.cash_out));
+      }
+
+      allow create: if isTeam() && signedBy('closed_by') && addsUp();
+      // A count, once handed in, is only corrected by a partner — who signs
+      // beside the original, never over it.
+      allow update: if isAdminOrSuperAdmin() && signedBy('corrected_by') && addsUp() &&
+        !changed().hasAny(['closed_by', 'closed_by_name', 'closed_at']);
+      allow delete: if false;
+    }
+
+    // ── Devices ─────────────────────────────────────────────────────────────
+    match /devices/{deviceId} {
+      allow read: if isTeam();
+      allow create: if isAdminOrSuperAdmin();
+      // The counter is an odometer: a laser sheet adds to it, nobody winds it back.
+      allow update: if request.resource.data.shots_count >= resource.data.shots_count &&
+        (isAdminOrSuperAdmin() ||
+          (isStaff() && changed().hasOnly(['shots_count', 'last_treatment_id'])));
+      allow delete: if false;
+    }
+
+    match /device_logs/{id} {
+      allow read: if isTeam();
+      allow create: if isTeam() && signedBy('created_by') && isDate(request.resource.data.date) &&
+        isMoney(request.resource.data.cost);
+      allow update, delete: if false;
+    }
+
+    // ── Stock ───────────────────────────────────────────────────────────────
+    match /inventory/{itemId} {
+      function moveIsBacked() {
+        let path = /databases/$(database)/documents/stock_movements/$(request.resource.data.last_movement_id);
+        let delta = request.resource.data.quantity - resource.data.quantity;
+        return same(delta, 0) ||
+          (!exists(path) && getAfter(path).data.item_id == itemId &&
+            same(getAfter(path).data.delta, delta));
+      }
+
+      allow read: if isTeam();
+      allow create: if isAdminOrSuperAdmin() && request.resource.data.quantity >= 0;
+      allow update: if request.resource.data.quantity >= 0 && moveIsBacked() &&
+        (isAdminOrSuperAdmin() ||
+          (isStaff() && changed().hasOnly(['quantity', 'last_movement_id'])));
+      allow delete: if false;
+    }
+
+    match /stock_movements/{id} {
+      allow read: if isTeam();
+      // The line must say what really happened to the shelf, sign included.
+      function matchesShelf() {
+        let d = request.resource.data;
+        let path = /databases/$(database)/documents/inventory/$(d.item_id);
+        let before = exists(path) ? get(path).data.quantity : 0;
+        let after = getAfter(path).data.quantity;
+        return d.delta is number && same(after - before, d.delta) && same(after, d.quantity_after) &&
+          ((d.kind == 'in' && d.delta > 0) || (d.kind == 'out' && d.delta < 0) ||
+            (d.kind == 'adjust' && d.delta != 0));
+      }
+
+      allow create: if isTeam() && signedBy('created_by') && matchesShelf() &&
+        // Correcting the count by hand is the partners' call.
+        (request.resource.data.kind in ['in', 'out'] || isAdminOrSuperAdmin()) &&
+        getAfter(/databases/$(database)/documents/inventory/$(request.resource.data.item_id)).data.last_movement_id == id;
+      allow update, delete: if false;
+    }
+
+    // ── Audit trail — written by everyone, changed by no one ────────────────
+    match /audit_log/{id} {
+      allow read: if isAdminOrSuperAdmin();
+      allow create: if isTeam() && signedBy('actor_id') &&
+        request.resource.data.at == request.time &&
+        isShortString(request.resource.data.summary, 500);
+      allow update, delete: if false;
     }
 
     // ── Notifications ───────────────────────────────────────────────────────
     match /notifications/{notifId} {
-      allow read: if isTeam();
-      allow create: if isTeam();
+      allow read, create: if isTeam();
       allow update, delete: if isSuperAdmin();
     }
   }

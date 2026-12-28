@@ -1,16 +1,18 @@
 import AppShell from './AppShell'
+import type { NavItem } from './AppShell'
 
 /**
- * Two screens, one per moment: the day in front of her, and the diary.
- *
- * Money has no page of its own here. Pricing a session and taking the payment
- * are the same act at the desk, so both happen in the close-session sheet on
- * «يوم العيادة» — which also lists everything still owed from earlier days
- * under «مطلوب تحصيل». A separate «الدفع» screen only split one job in two.
+ * The desk. Pricing a session and taking its payment are one act, so both live
+ * in the close-session sheet on «يوم العيادة» — which also lists what is still
+ * owed — rather than on a payments screen of their own.
  */
-const links = [
+const links: NavItem[] = [
   { to: '/staff/clinic-day', label: 'يوم العيادة', icon: '🩺' },
   { to: '/staff/reservations', label: 'الحجوزات', icon: '📅' },
+  { to: '/staff/follow-ups', label: 'المتابعة', icon: '💬' },
+  { to: '/staff/packages', label: 'الباكدجات', icon: '🎁' },
+  { to: '/staff/cash', label: 'تقفيل الدرج', icon: '🧾' },
+  { to: '/staff/inventory', label: 'المخزون', icon: '📦' },
 ]
 
 export default function StaffLayout() {

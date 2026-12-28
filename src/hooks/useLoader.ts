@@ -1,3 +1,4 @@
+import { ClinicError } from '../services/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 interface LoaderState<T> {
@@ -62,12 +63,19 @@ export function useLoader<T>(fetcher: () => Promise<T>, deps: unknown[] = []): L
 
 /** Turns Firebase / network errors into something a receptionist can act on. */
 export function messageFor(err: unknown): string {
+  // Refusals written for the user are already in her words.
+  if (err instanceof ClinicError) return err.message
   const code = (err as { code?: string } | null)?.code ?? ''
   if (code.includes('permission-denied')) return 'مالكيش صلاحية للوصول لهذه البيانات'
   if (code.includes('unavailable') || code.includes('network')) return 'مفيش اتصال بالإنترنت — حاولي تاني'
   if (code.includes('not-found')) return 'البيانات المطلوبة مش موجودة'
   if (code.includes('already-exists')) return 'البيانات دي مسجلة قبل كده'
   if (code.includes('failed-precondition')) return 'حصل تعارض في البيانات — حدّثي الصفحة وحاولي تاني'
+  if (code.includes('aborted')) return 'في حد بيعدل نفس البيانات — حاولي تاني'
+  if (code.includes('resource-exhausted')) return 'في ضغط على السيستم — استني دقيقة وحاولي تاني'
   const message = (err as { message?: string } | null)?.message
-  return message && message.length < 120 ? message : 'حصل خطأ غير متوقع — حاولي تاني'
+  // Raw SDK errors are English and mean nothing at the desk; ours are Arabic.
+  return message && message.length < 160 && /[\u0600-\u06FF]/.test(message)
+    ? message
+    : 'حصل خطأ غير متوقع — حاولي تاني'
 }

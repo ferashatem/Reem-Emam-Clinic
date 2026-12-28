@@ -20,6 +20,11 @@ function buildSlots(): string[] {
   return out
 }
 
+/** A cancelled booking, or one she never showed up to, gives its hour back. */
+export function holdsSlot(r: Pick<Reservation, 'status'>): boolean {
+  return r.status !== 'cancelled' && r.status !== 'no_show'
+}
+
 /**
  * Which slot a stored time falls into. Bookings taken before the clinic moved
  * to fixed hours (and website requests) can hold any time, e.g. '14:30' — that
@@ -75,7 +80,7 @@ export function slotUsage(
   if (!date) return used
   for (const r of reservations) {
     if (r.date !== date) continue
-    if (r.status === 'cancelled') continue
+    if (!holdsSlot(r)) continue
     if (exceptId && r.id === exceptId) continue
     const slot = slotOf(r.time)
     if (!slot) continue
@@ -108,7 +113,7 @@ export function takenSlots(
   if (!date) return map
   for (const r of reservations) {
     if (r.date !== date) continue
-    if (r.status === 'cancelled') continue
+    if (!holdsSlot(r)) continue
     if (exceptId && r.id === exceptId) continue
     const slot = slotOf(r.time)
     if (!slot) continue

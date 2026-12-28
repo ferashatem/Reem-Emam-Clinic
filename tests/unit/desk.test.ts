@@ -1,0 +1,192 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { bookingLink, readBookingLink } from '../../src/components/desk/bookingLink'
+import { bookingWarnings, checkBookingForm, offeredServices } from '../../src/components/desk/bookingRules'
+import type { BookingValues } from '../../src/components/desk/bookingRules'
+import {
+  maxPublicDate, publicDateProblem, publicNameProblem, publicPhoneProblem,
+} from '../../src/components/desk/publicBooking'
+import {
+  addDaysISO, missedWithoutReturn, nextBookings, remindersFor, reviewCandidates, splitDue, wasReminded,
+} from '../../src/utils/deskQueues'
+import type { DeskReservation } from '../../src/utils/deskQueues'
+import {
+  DEFAULT_REVIEW_LINK, asMessageClinic, buildAfterCareMessage, buildConfirmationMessage, buildNoShowMessage,
+  buildRecallMessage, buildReminderMessage, buildReviewMessage, buildWhatsAppLink,
+} from '../../src/utils/whatsapp'
+import type { FollowUp, Service } from '../../src/types'
+
+const TODAY = '2026-08-12'
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 7, 12, 13, 30)) })
+afterEach(() => { vi.useRealTimers() })
+
+const stamp = { seconds: 1 } as never
+const row = (id: string, over: Partial<DeskReservation> = {}): DeskReservation => ({
+  id, client_id: 'sara', client_name: 'سارة', client_phone: '+201012345678', service_id: 's',
+  price_at_booking: 0, date: TODAY, time: '10:00', status: 'confirmed', ...over,
+})
+
+describe('whatsapp', () => {
+  it('opens only a number that can be real', () => {
+    for (const phone of ['01012345678', '+201012345678', '٠١٠١٢٣٤٥٦٧٨', '010 1234-5678', '00201012345678']) {
+      expect(buildWhatsAppLink(phone, '')).toBe('https://wa.me/201012345678')
+    }
+    for (const phone of ['', '123', 'sara', '0221234567', null, undefined]) {
+      expect(buildWhatsAppLink(phone, 'x')).toBe('')
+    }
+    expect(buildWhatsAppLink('01012345678', 'أهلاً & بيكِ?')).toBe(
+      `https://wa.me/201012345678?text=${encodeURIComponent('أهلاً & بيكِ?')}`)
+  })
+
+  it('never writes undefined, or a price, to a patient', () => {
+    const visit = { clientName: '', date: TODAY, time: '14:00' }
+    const all = [
+      buildConfirmationMessage(visit), buildReminderMessage(visit), buildRecallMessage({ clientName: ' ' }),
+      buildNoShowMessage({ clientName: '' }), buildReviewMessage(), buildAfterCareMessage({ clientName: '' }),
+    ]
+    for (const text of all) {
+      expect(text).not.toMatch(/undefined|null|جنيه|NaN/)
+      expect(text).toContain('ريم غلو هاوس')
+    }
+    expect(all[0]).toContain('2:00 م')
+  })
+
+  it('takes the clinic details from settings, and falls back on a bad review link', () => {
+    const clinic = asMessageClinic({ name: ' عيادة ', address: 'التجمع', phone: 5, review_link: 'https://g.page/r/x' })
+    expect(clinic).toEqual({ name: 'عيادة', address: 'التجمع', phone: undefined, review_link: 'https://g.page/r/x' })
+    expect(buildReviewMessage({ clinic })).toContain('https://g.page/r/x')
+    expect(buildConfirmationMessage({ clientName: 'سارة', date: TODAY, time: '10:00', clinic })).toContain('📍 التجمع')
+    expect(buildReviewMessage({ clinic: { review_link: 'javascript:alert(1)' } })).toContain(DEFAULT_REVIEW_LINK)
+    expect(asMessageClinic(null).name).toBeUndefined()
+  })
+})
+
+describe('the queues', () => {
+  it('counts days across a month end', () => {
+    expect(addDaysISO('2026-08-31', 1)).toBe('2026-09-01')
+    expect(addDaysISO('2026-03-01', -1)).toBe('2026-02-28')
+  })
+
+  it('reminds who is still expected, in order', () => {
+    const rows = [row('b', { time: '12:00' }), row('a', { status: 'pending' }), row('c', { status: 'cancelled' }), row('d', { date: '2026-08-13' })]
+    expect(remindersFor(rows, TODAY).map(r => r.id)).toEqual(['a', 'b'])
+  })
+
+  it('asks for a new reminder once the booking moves', () => {
+    const r = row('a', { reminded_at: stamp, reminded_for: `${TODAY} 10:00` })
+    expect(wasReminded(r)).toBe(true)
+    expect(wasReminded({ ...r, time: '11:00' })).toBe(false)
+  })
+
+  it('lists a no-show once, until she books again or is followed up', () => {
+    const miss = row('m', { status: 'no_show', date: '2026-08-05' })
+    const older = row('o', { status: 'no_show', date: '2026-08-01' })
+    const list = (rows: DeskReservation[], followed: string[] = []) =>
+      missedWithoutReturn(rows, new Set(followed), '2026-07-13').map(r => r.id)
+    expect(list([older, miss])).toEqual(['m'])
+    expect(list([older, miss], ['m'])).toEqual([])
+    expect(list([miss, row('later', { date: '2026-08-20' })])).toEqual([])
+    expect(list([miss, row('before', { date: '2026-08-02', status: 'completed' })])).toEqual(['m'])
+    expect(list([miss, row('dead', { date: '2026-08-20', status: 'cancelled' })])).toEqual(['m'])
+    expect(list([miss, row('other', { date: '2026-08-20', client_id: 'mona' })])).toEqual(['m'])
+    expect(list([row('old', { status: 'no_show', date: '2026-07-01' })])).toEqual([])
+  })
+
+  it("doesn't ask a regular for a review after every session", () => {
+    const done = (id: string, date: string, over = {}) => row(id, { status: 'completed', date, ...over })
+    const [first] = reviewCandidates([done('new', '2026-08-11'), done('old', '2026-07-20', { review_asked_at: stamp })], '2026-08-05')
+    expect(first.id).toBe('new')
+    expect(first.review_asked_at).toBe(stamp)
+    expect(reviewCandidates([done('x', '2026-08-01'), row('y'), done('z', TODAY, { reviewed: true })], '2026-08-05')).toEqual([])
+  })
+
+  it('finds the next booking and splits what is due', () => {
+    const next = nextBookings([row('b', { date: '2026-08-20' }), row('a', { date: '2026-08-15' }), row('p', { date: '2026-08-01' })], TODAY)
+    expect(next.get('sara')?.id).toBe('a')
+    const f = (id: string, due_date: string) => ({ id, due_date }) as FollowUp
+    const { due, later } = splitDue([f('c', '2026-08-20'), f('b', '2026-08-19'), f('a', '2026-08-01')], '2026-08-19')
+    expect(due.map(x => x.id)).toEqual(['a', 'b'])
+    expect(later.map(x => x.id)).toEqual(['c'])
+  })
+})
+
+describe('the deep link', () => {
+  it('survives the round trip', () => {
+    const url = new URL(bookingLink('/staff', { clientId: 'c 1', date: TODAY, time: '14:00', branch: 'consult' }), 'http://x')
+    expect(url.pathname).toBe('/staff/reservations')
+    expect(readBookingLink(url.searchParams)).toMatchObject({ clientId: 'c 1', date: TODAY, time: '14:00', branch: 'consult' })
+  })
+
+  it('drops what makes no sense', () => {
+    expect(readBookingLink(new URLSearchParams('client=x'))).toBeNull()
+    expect(readBookingLink(new URLSearchParams('new=1&date=2026-02-31&time=03:00&branch=spa'), { visitorName: 5 }))
+      .toEqual({ clientId: '', date: '', time: '', branch: null, name: '', phone: '' })
+  })
+})
+
+describe('the booking form', () => {
+  const values: BookingValues = {
+    mode: 'picker', clientId: 'sara', name: '', phone: '', mainId: 'laser', optionId: '', date: TODAY, time: '15:00', notes: '',
+  }
+  const ctx = { needsOption: false, clientKnown: true, clientsLoading: false, slotFull: false }
+
+  it('names every field that is wrong', () => {
+    expect(checkBookingForm(values, ctx)).toEqual({})
+    expect(Object.keys(checkBookingForm({ ...values, clientId: '', mainId: '', date: '', time: '' }, ctx)).sort())
+      .toEqual(['clientId', 'date', 'mainId', 'time'])
+    expect(Object.keys(checkBookingForm({ ...values, mode: 'new', phone: '123' }, ctx)).sort()).toEqual(['name', 'phone'])
+    expect(checkBookingForm(values, { ...ctx, needsOption: true }).optionId).toBeTruthy()
+    expect(checkBookingForm(values, { ...ctx, slotFull: true }).time).toBeTruthy()
+    expect(checkBookingForm(values, { ...ctx, clientKnown: false }).clientId).toBeTruthy()
+  })
+
+  it('refuses a year typed wrong, but leaves an old booking where it is', () => {
+    expect(checkBookingForm({ ...values, date: '2062-08-12' }, ctx).date).toBeTruthy()
+    expect(checkBookingForm({ ...values, date: '2025-08-12' }, ctx).date).toBeTruthy()
+    expect(checkBookingForm({ ...values, date: '2025-08-12' }, { ...ctx, keepDate: '2025-08-12' }).date).toBeUndefined()
+  })
+
+  it('warns about a day off, a past slot, and a second booking the same day', () => {
+    const settings = { booking_enabled: true, closed_dates: [], closed_weekdays: [3] } // a Wednesday
+    const warn = (over: Partial<BookingValues>, target: DeskReservation | null = null, rows: DeskReservation[] = []) =>
+      bookingWarnings({ values: { ...values, ...over }, target, reservations: rows, settings })
+    expect(warn({})).toEqual([expect.stringContaining('الأربع')])
+    expect(warn({ date: '2026-08-13' })).toEqual([])
+    expect(warn({ date: '2026-08-11' })).toEqual([expect.stringContaining('فات')])
+    expect(warn({ time: '13:00' })).toHaveLength(2)
+    const other = row('r', { date: '2026-08-13' })
+    expect(warn({ date: '2026-08-13' }, null, [other])).toEqual([expect.stringContaining('حجز تاني')])
+    expect(warn({ date: '2026-08-13', mode: 'new', clientId: '', phone: '01012345678' }, null, [other])).toHaveLength(1)
+    expect(warn({ date: '2026-08-13' }, null, [{ ...other, status: 'no_show' }])).toEqual([])
+    // Fixing a note on a booking that already sits there asks nothing.
+    expect(warn({ time: '10:00' }, row('t'), [row('t'), row('u')])).toEqual([])
+  })
+
+  it('still offers the hidden service a booking already uses', () => {
+    const all = [
+      { id: 'laser', is_active: false }, { id: 'candela', parent_id: 'laser', is_active: false },
+      { id: 'alex', parent_id: 'laser', is_active: false }, { id: 'consult', is_active: true },
+    ] as Service[]
+    expect(offeredServices(all).map(s => s.id)).toEqual(['consult'])
+    expect(offeredServices(all, 'candela').map(s => s.id)).toEqual(['laser', 'candela', 'consult'])
+  })
+})
+
+describe('the website form', () => {
+  it('stops at six months, without rolling past a short month', () => {
+    expect(maxPublicDate(new Date(2026, 7, 31))).toBe('2027-02-28')
+    expect(maxPublicDate(new Date(2026, 0, 15))).toBe('2026-07-15')
+  })
+
+  it('says what is wrong with a day, a name and a phone', () => {
+    const settings = { booking_enabled: true, closed_dates: ['2026-08-20'], closed_weekdays: [5] }
+    expect(publicDateProblem('', settings)).toBe('missing')
+    expect(publicDateProblem('2026-08-11', settings)).toBe('past')
+    expect(publicDateProblem('2027-08-11', settings)).toBe('far')
+    expect(publicDateProblem('2026-08-20', settings)).toBe('closed')
+    expect(publicDateProblem('2026-08-14', settings)).toBe('closed')
+    expect(publicDateProblem(TODAY, settings)).toBeNull()
+    expect(publicDateProblem('2026-08-14', null)).toBeNull()
+    expect([publicNameProblem(' س '), publicNameProblem('س'.repeat(81)), publicNameProblem('سارة')]).toEqual(['missing', 'long', null])
+    expect([publicPhoneProblem(' '), publicPhoneProblem('12'), publicPhoneProblem('٠١٠١٢٣٤٥٦٧٨')]).toEqual(['missing', 'invalid', null])
+  })
+})

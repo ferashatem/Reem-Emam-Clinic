@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import toast from 'react-hot-toast'
-import { getAdmins, createAdmin, updateAdmin, softDeleteAdmin } from '../../services/firestore'
-import { createTeamMemberAuth } from '../../services/auth'
+import { getAdmins } from '../../services/firestore'
+import {
+  createTeamMember, DeletedMemberError, deleteTeamMember, hasRealEmail, MIN_PASSWORD,
+  restoreTeamMember, sendTeamPasswordReset, setTeamMemberActive, updateTeamMember,
+} from '../../services/auth'
 import { useAuth } from '../../context/AuthContext'
 import { useLoader, messageFor } from '../../hooks/useLoader'
 import { useConfirm } from '../../components/ui/ConfirmDialog'
@@ -19,8 +22,9 @@ import EditRounded from '@mui/icons-material/EditRounded'
 import BlockRounded from '@mui/icons-material/BlockRounded'
 import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import LockResetRounded from '@mui/icons-material/LockResetRounded'
 import { Field, Input, Select, Button } from '../../components/ui/Form'
-import { normalizePhone } from '../../utils/validators'
+import { validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
 import type { Role, TeamMember } from '../../types'
 
@@ -43,13 +47,13 @@ const roles: { value: Role; label: string; description: string; color: string }[
   {
     value: 'admin',
     label: 'دكتورة / شريكة',
-    description: 'الرئيسية، الحجوزات، الدفع، ملفات المرضى، الحسابات والجرد، تقارير الجلسات',
+    description: 'شغل العيادة كله: ملفات المرضى، الدفع والحسابات والجرد، التقارير، الأجهزة والمخزون، وسجل العمليات. مش هتعدّل الخدمات ولا الفريق ولا الإعدادات',
     color: '#8B3A52',
   },
   {
     value: 'staff',
     label: 'أسيستانت',
-    description: 'شاشتين بس — الحجوزات والدفع. مش هيشوف الحسابات ولا المصاريف ولا ملفات المرضى',
+    description: 'يوم العيادة، الحجوزات، المتابعة، الباكدجات، تقفيل الدرج، المخزون. مش هتشوف الحسابات ولا المصاريف ولا ملفات المرضى',
     color: '#2563EB',
   },
 ]
@@ -67,10 +71,10 @@ export default function Admins() {
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  const { register, handleSubmit, reset, watch, formState: { errors } } = useForm<MemberForm>()
+  const { register, handleSubmit, reset, control, formState: { errors } } = useForm<MemberForm>()
 
   // Describes the role currently picked in the form — not the one being edited
-  const selectedRole = roleOf(watch('role'))
+  const selectedRole = roleOf(useWatch({ control, name: 'role' }))
 
   /** Locking yourself out is the one mistake this page must not allow. */
   const isSelf = (m: TeamMember) => m.uid === userProfile?.uid || m.id === userProfile?.uid
@@ -100,46 +104,56 @@ export default function Admins() {
   async function onSubmit(values: MemberForm) {
     setSaving(true)
     try {
-      const phone = values.phone ? normalizePhone(values.phone) : ''
-
       if (editTarget) {
-        // Email & password are fixed at creation — they belong to the auth account
-        await updateAdmin(editTarget.id, {
-          name: values.name.trim(),
-          phone,
-          working_hours: values.working_hours?.trim() ?? '',
-          role: values.role,
-        })
+        await updateTeamMember(editTarget.id, values, userProfile)
         toast.success('تم حفظ التعديل')
       } else {
-        const email = values.email.trim().toLowerCase()
-        // 1) Firebase Auth account (email + password)
-        const uid = await createTeamMemberAuth(email, values.password)
-        // 2) Firestore profile keyed by the real UID — this is what grants the role
-        await createAdmin({
-          uid,
-          email,
-          name: values.name.trim(),
-          phone,
-          working_hours: values.working_hours?.trim() ?? '',
-          role: values.role,
-          created_by: userProfile?.uid ?? '',
-        })
-        toast.success('تم إنشاء الحساب ✅ يقدر يدخل بالإيميل والباسورد')
+        await createTeamMember(values, userProfile)
+        toast.success('تم إنشاء الحساب ✅ الدخول بالإيميل والباسورد')
       }
-
       setModalOpen(false)
       reload()
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code ?? ''
-      if (code === 'auth/email-already-in-use') toast.error('الإيميل ده متسجّل قبل كده — استخدمي إيميل تاني')
-      else if (code === 'auth/weak-password') toast.error('الباسورد لازم 6 حروف/أرقام على الأقل')
-      else if (code === 'auth/invalid-email') toast.error('الإيميل مش صحيح')
-      else if (code === 'auth/operation-not-allowed') {
-        toast.error('فعّلي Email/Password من إعدادات Firebase Authentication', { duration: 6000 })
-      } else toast.error(messageFor(err))
+      if (err instanceof DeletedMemberError) await offerRestore(err.member, values)
+      else toast.error(messageFor(err), { duration: 6000 })
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** Her email is taken by her own deleted account, so that is the one to reopen. */
+  async function offerRestore(m: TeamMember, values: MemberForm) {
+    const ok = await confirm({
+      title: 'الحساب ده كان موجود',
+      message: `الإيميل ده كان لحساب «${m.name}» واتمسح. نرجّعه بالبيانات اللي كتبتيها؟ الدخول هيبقى بالباسورد القديم — ولو منسي ابعتي لينك إعادة تعيين.`,
+      confirmLabel: 'رجّعي الحساب',
+    })
+    if (!ok) return
+    try {
+      await restoreTeamMember(m.id, values, userProfile)
+      toast.success('الحساب رجع')
+      setModalOpen(false)
+      reload()
+    } catch (err) {
+      toast.error(messageFor(err))
+    }
+  }
+
+  async function handlePasswordReset(m: TeamMember) {
+    const ok = await confirm({
+      title: 'إعادة تعيين كلمة السر',
+      message: `هيتبعت لينك على ${m.email} تختار منه «${m.name}» كلمة سر جديدة. القديمة هتفضل شغالة لحد ما تغيّرها.`,
+      confirmLabel: 'ابعتي اللينك',
+    })
+    if (!ok) return
+    setBusyId(m.id)
+    try {
+      await sendTeamPasswordReset(m)
+      toast.success('اللينك اتبعت — خليها تبص في الـ Spam كمان')
+    } catch (err) {
+      toast.error(messageFor(err))
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -148,9 +162,17 @@ export default function Admins() {
       toast.error('مينفعش تعطّلي حسابك انتي')
       return
     }
+    if (m.is_active) {
+      const ok = await confirm({
+        title: 'تعطيل الحساب',
+        message: `«${m.name}» مش هتقدر تدخل السيستم لحد ما تفعّلي الحساب تاني.`,
+        confirmLabel: 'تعطيل', danger: true,
+      })
+      if (!ok) return
+    }
     setBusyId(m.id)
     try {
-      await updateAdmin(m.id, { is_active: !m.is_active })
+      await setTeamMemberActive(m.id, !m.is_active, userProfile)
       toast.success(m.is_active ? 'تم تعطيل الحساب' : 'تم تفعيل الحساب')
       reload()
     } catch (err) {
@@ -174,7 +196,7 @@ export default function Admins() {
     if (!ok) return
     setBusyId(m.id)
     try {
-      await softDeleteAdmin(m.id)
+      await deleteTeamMember(m.id, userProfile)
       toast.success('تم المسح')
       reload()
     } catch (err) {
@@ -262,6 +284,13 @@ export default function Admins() {
         const actions: RowAction[] = [
           { label: 'تعديل', icon: <EditRounded fontSize="small" />, onClick: () => openEdit(m) },
           {
+            label: 'إعادة تعيين كلمة السر',
+            icon: <LockResetRounded fontSize="small" />,
+            onClick: () => handlePasswordReset(m),
+            // A username account has no mailbox for the link to go to.
+            hidden: !hasRealEmail(m),
+          },
+          {
             label: m.is_active ? 'تعطيل الحساب' : 'تفعيل الحساب',
             icon: m.is_active
               ? <BlockRounded fontSize="small" />
@@ -319,23 +348,28 @@ export default function Admins() {
       >
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <Field label="الصلاحية" required>
-            <Select {...register('role', { required: true })}>
-              {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </Select>
+            {editTarget && isSelf(editTarget) ? <Input value={selectedRole.label} disabled /> : (
+              <Select {...register('role', { required: true })}>
+                {roles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </Select>
+            )}
             <div
               className="mt-2 rounded-xl px-3 py-2.5 text-xs leading-relaxed"
               style={{ backgroundColor: `${selectedRole.color}12`, color: selectedRole.color }}
             >
-              <strong>{selectedRole.label}</strong> هيشوف: {selectedRole.description}
+              <strong>{selectedRole.label}</strong> — {selectedRole.description}
             </div>
+            {editTarget && isSelf(editTarget) && (
+              <p className="text-xs text-gray-500 mt-1.5">مينفعش تغيّري صلاحيتك انتي — لازم مدير عام تاني يعملها.</p>
+            )}
           </Field>
 
-          <Field label="الاسم" required error={errors.name && 'اكتبي الاسم'}>
-            <Input {...register('name', { required: true })} invalid={!!errors.name} placeholder="مثال: د. ريم" />
+          <Field label="الاسم" required error={errors.name?.message}>
+            <Input {...register('name', { validate: v => v.trim().length >= 2 || 'اكتبي الاسم' })} invalid={!!errors.name} placeholder="مثال: د. ريم" />
           </Field>
 
           {editTarget ? (
-            <Field label="الإيميل" hint="الإيميل والباسورد مش بيتغيّروا بعد الإنشاء">
+            <Field label="الإيميل" hint="الإيميل مش بيتغيّر بعد الإنشاء">
               <Input value={loginIdOf(editTarget)} disabled dir="ltr" />
             </Field>
           ) : (
@@ -358,13 +392,15 @@ export default function Admins() {
                   autoComplete="off"
                 />
               </Field>
-              <Field label="الباسورد" required error={errors.password && 'الباسورد لازم 6 حروف/أرقام على الأقل'}>
+              <Field label="الباسورد" required hint={`${MIN_PASSWORD} حروف وأرقام على الأقل`} error={errors.password?.message}>
                 <Input
-                  {...register('password', { required: true, minLength: 6 })}
+                  {...register('password', {
+                    validate: v => v.length < MIN_PASSWORD ? `الباسورد لازم ${MIN_PASSWORD} حروف وأرقام على الأقل`
+                      : v === v.trim() || 'الباسورد مينفعش يبدأ أو ينتهي بمسافة',
+                  })}
                   invalid={!!errors.password}
                   type="text"
                   dir="ltr"
-                  placeholder="6 حروف/أرقام على الأقل"
                   autoComplete="new-password"
                 />
               </Field>
@@ -372,8 +408,10 @@ export default function Admins() {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="رقم التليفون">
-              <Input {...register('phone')} dir="ltr" inputMode="tel" placeholder="01xxxxxxxxx" />
+            <Field label="رقم التليفون" error={errors.phone?.message}>
+              <Input
+                {...register('phone', { validate: v => !v?.trim() || validateEgyptianPhone(v) || 'رقم التليفون مش صحيح' })}
+                invalid={!!errors.phone} dir="ltr" inputMode="tel" placeholder="01xxxxxxxxx" />
             </Field>
             <Field label="ساعات العمل">
               <Input {...register('working_hours')} placeholder="9 ص - 5 م" />

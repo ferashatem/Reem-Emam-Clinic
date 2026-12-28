@@ -1,74 +1,82 @@
-import { useEffect, useState } from 'react'
-import { getReviews, updateReview } from '../../services/firestore'
-import { getClients } from '../../services/firestore'
+import { useState } from 'react'
+import toast from 'react-hot-toast'
+import { getClients, getReviews, updateReview } from '../../services/firestore'
+import { messageFor, useLoader } from '../../hooks/useLoader'
 import PageHeader from '../../components/ui/PageHeader'
 import EmptyState from '../../components/ui/EmptyState'
-import toast from 'react-hot-toast'
-import { format } from 'date-fns'
-import { ar } from 'date-fns/locale'
+import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
+import { Button } from '../../components/ui/Form'
+import { Flag } from '../../components/ops/Bits'
+import { formatDateShort, toDate, toISODate, toNumber } from '../../utils/formatters'
+import { C } from '../../theme'
+
+interface Review {
+  id: string
+  client_id?: string
+  rating?: number
+  comment?: string
+  is_public?: boolean
+  created_at?: unknown
+}
 
 export default function Reviews() {
-  const [reviews, setReviews] = useState<any[]>([])
-  const [clients, setClients] = useState<Record<string, any>>({})
-  const [loading, setLoading] = useState(true)
+  const { data, loading, error, reload } = useLoader(async () => {
+    const [reviews, clients] = await Promise.all([
+      getReviews(),
+      // Only puts a name on each one; a review still reads without it.
+      getClients().catch(() => []),
+    ])
+    return { reviews: reviews as Review[], names: new Map(clients.map(c => [c.id, c.name])) }
+  }, [])
+  const [busyId, setBusyId] = useState<string | null>(null)
 
-  async function load() {
-    const [revs, cls] = await Promise.all([getReviews(), getClients()])
-    setReviews(revs as any[])
-    setClients(Object.fromEntries(cls.map((c: any) => [c.id, c])))
-    setLoading(false)
-  }
-
-  useEffect(() => { load() }, [])
-
-  async function togglePublic(review: any) {
-    await updateReview(review.id, { is_public: !review.is_public })
-    toast.success(review.is_public ? 'Review hidden' : 'Review published')
-    load()
-  }
-
-  function renderStars(rating: number) {
-    return '★'.repeat(rating) + '☆'.repeat(5 - rating)
+  async function toggle(r: Review) {
+    setBusyId(r.id)
+    try {
+      await updateReview(r.id, { is_public: !r.is_public })
+      toast.success(r.is_public ? 'التقييم اتخفى' : 'التقييم بقى ظاهر')
+      reload()
+    } catch (err) {
+      toast.error(messageFor(err))
+    } finally {
+      setBusyId(null)
+    }
   }
 
   return (
     <div>
-      <PageHeader title="Reviews" subtitle="Manage client reviews" />
-
-      {loading ? (
-        <div className="flex justify-center py-20"><div className="animate-spin w-8 h-8 rounded-full border-4 border-[#8B3A52] border-t-transparent" /></div>
-      ) : reviews.length === 0 ? (
-        <EmptyState icon="⭐" title="No reviews yet" description="No reviews received yet" />
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {reviews.map(r => (
-            <div key={r.id} className="bg-white rounded-2xl p-6 shadow-sm border" style={{ borderColor: '#F2C4CE' }}>
-              <div className="flex items-start justify-between mb-3">
-                <div>
-                  <p className="font-medium text-sm">{clients[r.client_id]?.name ?? 'Client'}</p>
-                  <p className="text-xs text-gray-400 mt-0.5">
-                    {r.created_at?.toDate ? format(r.created_at.toDate(), 'dd MMM yyyy', { locale: ar }) : ''}
-                  </p>
-                </div>
-                <div className="text-yellow-400 text-lg">{renderStars(r.rating)}</div>
-              </div>
-              {r.comment && <p className="text-sm text-gray-600 mb-4 leading-relaxed">{r.comment}</p>}
-              <div className="flex items-center justify-between">
-                <span className={`text-xs px-3 py-1 rounded-full ${r.is_public ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                  {r.is_public ? 'Published' : 'Hidden'}
-                </span>
-                <button
-                  onClick={() => togglePublic(r)}
-                  className="text-xs px-3 py-1.5 rounded-lg border transition-colors"
-                  style={{ borderColor: '#F2C4CE', color: '#8B3A52' }}
-                >
-                  {r.is_public ? 'Hide' : 'Publish'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <PageHeader title="التقييمات" subtitle="رأي العميلات في الجلسات" />
+      {error ? <ErrorState message={error} onRetry={reload} />
+        : loading && !data ? <LoadingBlock />
+        : !data?.reviews.length ? <EmptyState icon="⭐" title="مفيش تقييمات لسه" description="أول ما عميلة تقيّم جلستها هتلاقيها هنا" />
+        : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {data.reviews.map(r => {
+              const stars = Math.min(5, Math.max(0, Math.round(toNumber(r.rating))))
+              const at = toDate(r.created_at)
+              return (
+                <article key={r.id} className="bg-white rounded-2xl p-4 sm:p-5 shadow-sm border flex flex-col" style={{ borderColor: C.primarySoft }}>
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div className="min-w-0">
+                      <h2 className="font-medium text-sm wrap-break-word">{data.names.get(r.client_id ?? '') ?? 'عميلة'}</h2>
+                      {at && <p className="text-xs text-gray-500 mt-0.5">{formatDateShort(toISODate(at))}</p>}
+                    </div>
+                    <span role="img" aria-label={`${stars} من 5`} className="shrink-0 text-lg" style={{ color: C.amber }}>
+                      {'★'.repeat(stars)}{'☆'.repeat(5 - stars)}
+                    </span>
+                  </div>
+                  {r.comment && <p className="text-sm text-gray-600 mb-4 leading-relaxed wrap-break-word">{r.comment}</p>}
+                  <div className="flex items-center justify-between mt-auto">
+                    <Flag tone="plain">{r.is_public ? '👁️ ظاهر' : 'مخفي'}</Flag>
+                    <Button size="sm" variant="outline" loading={busyId === r.id} disabled={busyId !== null} onClick={() => toggle(r)}>
+                      {r.is_public ? 'إخفاء' : 'إظهار'}
+                    </Button>
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )}
     </div>
   )
 }

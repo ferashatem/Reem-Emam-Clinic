@@ -11,7 +11,7 @@ interface Props {
 function homeFor(role: string) {
   if (role === 'super_admin') return '/super-admin/dashboard'
   if (role === 'admin') return '/admin/dashboard'
-  if (role === 'staff') return '/staff/reservations'
+  if (role === 'staff') return '/staff/clinic-day'
   return '/login'
 }
 

@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from './context/AuthContext'
 import { LangProvider } from './context/LangContext'
+import ErrorBoundary from './components/layout/ErrorBoundary'
 import ProtectedRoute from './components/layout/ProtectedRoute'
 
 // The landing page is what a visitor asks for by name, so it ships in the
@@ -25,13 +26,20 @@ const PatientFile = lazy(() => import('./pages/shared/PatientFile'))
 const Accounting = lazy(() => import('./pages/shared/Accounting'))
 const Payments = lazy(() => import('./pages/shared/Payments'))
 
+const Packages = lazy(() => import('./pages/shared/Packages'))
+const CashDrawer = lazy(() => import('./pages/shared/CashDrawer'))
+const FollowUps = lazy(() => import('./pages/shared/FollowUps'))
+const Devices = lazy(() => import('./pages/shared/Devices'))
+const Inventory = lazy(() => import('./pages/shared/Inventory'))
+const Analytics = lazy(() => import('./pages/shared/Analytics'))
+const AuditLog = lazy(() => import('./pages/super-admin/AuditLog'))
+const Settings = lazy(() => import('./pages/super-admin/Settings'))
+
 const Timetable = lazy(() => import('./pages/admin/Timetable'))
 const SessionReports = lazy(() => import('./pages/admin/SessionReports'))
-const WhatsApp = lazy(() => import('./pages/admin/WhatsApp'))
 
 const Admins = lazy(() => import('./pages/super-admin/Admins'))
 const Services = lazy(() => import('./pages/super-admin/Services'))
-const Reports = lazy(() => import('./pages/super-admin/Reports'))
 const Reviews = lazy(() => import('./pages/super-admin/Reviews'))
 const ContactRequests = lazy(() => import('./pages/super-admin/ContactRequests'))
 
@@ -53,6 +61,7 @@ export default function App() {
                 success: { iconTheme: { primary: '#8B3A52', secondary: '#FDF6F0' } },
               }}
             />
+            <ErrorBoundary>
             <Suspense fallback={<RouteFallback />}>
           <Routes>
               {/* Public */}
@@ -79,9 +88,19 @@ export default function App() {
                 <Route path="accounting" element={<Accounting />} />
                 <Route path="admins" element={<Admins />} />
                 <Route path="services" element={<Services />} />
-                <Route path="reports" element={<Reports />} />
+                <Route path="packages" element={<Packages />} />
+                <Route path="cash" element={<CashDrawer />} />
+                <Route path="follow-ups" element={<FollowUps />} />
+                <Route path="devices" element={<Devices />} />
+                <Route path="inventory" element={<Inventory />} />
+                <Route path="analytics" element={<Analytics />} />
+                <Route path="session-reports" element={<SessionReports />} />
+                <Route path="timetable" element={<Timetable />} />
                 <Route path="reviews" element={<Reviews />} />
                 <Route path="contact-requests" element={<ContactRequests />} />
+                <Route path="audit" element={<AuditLog />} />
+                <Route path="settings" element={<Settings />} />
+                <Route path="reports" element={<Navigate to="/super-admin/session-reports" replace />} />
                 {/* Old links kept working */}
                 <Route path="clients" element={<Navigate to="/super-admin/patients" replace />} />
                 <Route path="*" element={<Navigate to="/super-admin/dashboard" replace />} />
@@ -104,9 +123,18 @@ export default function App() {
                 <Route path="patients/:clientId" element={<PatientFile />} />
                 <Route path="payments" element={<Payments />} />
                 <Route path="accounting" element={<Accounting />} />
+                <Route path="packages" element={<Packages />} />
+                <Route path="cash" element={<CashDrawer />} />
+                <Route path="follow-ups" element={<FollowUps />} />
+                <Route path="devices" element={<Devices />} />
+                <Route path="inventory" element={<Inventory />} />
+                <Route path="analytics" element={<Analytics />} />
                 <Route path="session-reports" element={<SessionReports />} />
                 <Route path="timetable" element={<Timetable />} />
-                <Route path="whatsapp" element={<WhatsApp />} />
+                <Route path="reviews" element={<Reviews />} />
+                <Route path="contact-requests" element={<ContactRequests />} />
+                <Route path="audit" element={<AuditLog />} />
+                <Route path="whatsapp" element={<Navigate to="/admin/follow-ups" replace />} />
                 <Route path="clients" element={<Navigate to="/admin/patients" replace />} />
                 <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
               </Route>
@@ -123,9 +151,12 @@ export default function App() {
                 <Route index element={<Navigate to="clinic-day" replace />} />
                 <Route path="clinic-day" element={<ClinicDay />} />
                 <Route path="reservations" element={<Reservations />} />
-                {/* The assistant takes money from the close-session sheet on
-                    «يوم العيادة», so there is no payments screen here — old
-                    bookmarks fall through to the catch-all below. */}
+                {/* She takes money from the close-session sheet on «يوم العيادة»,
+                    so there is no payments screen here. */}
+                <Route path="packages" element={<Packages />} />
+                <Route path="follow-ups" element={<FollowUps />} />
+                <Route path="cash" element={<CashDrawer />} />
+                <Route path="inventory" element={<Inventory />} />
                 <Route path="*" element={<Navigate to="/staff/clinic-day" replace />} />
               </Route>
 
@@ -136,6 +167,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
+            </ErrorBoundary>
           </BrowserRouter>
       </LangProvider>
     </AuthProvider>

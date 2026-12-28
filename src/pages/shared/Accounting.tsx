@@ -1,9 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { useForm } from 'react-hook-form'
+import { Controller, useForm } from 'react-hook-form'
 import toast from 'react-hot-toast'
 import {
   getPayments, getExpenses, getReservations, getMonthlyClosings,
-  createExpense, updateExpense, softDeleteExpense, saveMonthlyClosing,
+  createExpense, updateExpense, softDeleteExpense, saveMonthlyClosing, reopenMonth,
   getClinicSettings, monthOf,
 } from '../../services/firestore'
 import { useAuth } from '../../context/AuthContext'
@@ -20,10 +20,17 @@ import {
   formatDateShort, formatMoney, formatMonthAr, monthKey, recentMonths, toNumber, todayISO,
 } from '../../utils/formatters'
 import { C } from '../../theme'
+import { MoneyInput, Notice } from '../../components/money/fields'
+import { splitEvenly, totalsByMethod } from '../../components/money/ledger'
 import {
   BRANCHES, BRANCH_INFO, DEFAULT_BRANCH, asBranch, branchOfReservation,
 } from '../../utils/branches'
-import type { Branch, Expense, ExpenseCategory, MonthlyClosing } from '../../types'
+import { downloadCsv } from '../../utils/csv'
+import { dueOf, isPriced, methodLabel, sumPayments } from '../../utils/pricing'
+import { isISODate, parseAmount, roundMoney } from '../../utils/validators'
+import type {
+  Branch, Expense, ExpenseCategory, MonthlyClosing, Payment, Reservation,
+} from '../../types'
 
 const DEFAULT_PARTNERS = ['ريم', 'رانيا']
 
@@ -61,10 +68,6 @@ const categoryOf = (value?: string) => categories.find(c => c.value === value) ?
 /** Bills that land every single month — worth showing on their own so the fixed nut is visible. */
 const RECURRING: ExpenseCategory[] = ['rent', 'salaries', 'electricity', 'water']
 
-const methodLabels: Record<string, string> = {
-  cash: 'كاش', instapay: 'إنستا باي', wallet: 'محفظة', card: 'فيزا',
-}
-
 interface ExpenseForm {
   title: string
   category: ExpenseCategory
@@ -73,8 +76,62 @@ interface ExpenseForm {
   note: string
 }
 
+interface BookData {
+  payments: Payment[]
+  expenses: Expense[]
+  reservations: Reservation[]
+}
+const EMPTY_BOOK: BookData = { payments: [], expenses: [], reservations: [] }
+
+const sumExpenses = (rows: Expense[]) => roundMoney(rows.reduce((s, e) => s + toNumber(e.amount), 0))
+
+/**
+ * One line's month: money in, money out, and the sessions behind it. The two
+ * lines are never mixed here — that would be mixing two sets of owners.
+ */
+function bookOf(data: BookData, month: string, branch: Branch, partners: string[]) {
+  const payments = data.payments.filter(p => asBranch(p.branch) === branch && monthOf(p) === month)
+  const expenses = data.expenses.filter(e => asBranch(e.branch) === branch && monthOf(e) === month)
+  const sessions = data.reservations.filter(r =>
+    branchOfReservation(r) === branch && r.date.startsWith(month) &&
+    // Older bookings could be priced without ever being marked as done.
+    (r.status === 'completed' || (r.status !== 'cancelled' && isPriced(r))))
+
+  const revenue = sumPayments(payments)
+  const refunds = payments.filter(p => p.kind === 'refund')
+  const packageRevenue = sumPayments(payments.filter(p => p.package_id))
+  const totalExpenses = sumExpenses(expenses)
+  const netProfit = roundMoney(revenue - totalExpenses)
+
+  const byCategory = categories
+    .map(c => ({ ...c, total: sumExpenses(expenses.filter(e => e.category === c.value)) }))
+    .filter(c => c.total > 0)
+    .sort((a, b) => b.total - a.total)
+
+  return {
+    payments, expenses, sessions, revenue, packageRevenue, totalExpenses, netProfit, byCategory,
+    sessionRevenue: roundMoney(revenue - packageRevenue),
+    refunded: Math.abs(sumPayments(refunds)),
+    billed: roundMoney(sessions.reduce((s, r) => s + toNumber(r.price_at_booking), 0)),
+    // Each session's own debt: money for a package, or for last month's
+    // sessions, came in this month without paying off any of these.
+    outstanding: roundMoney(sessions.reduce((s, r) => s + dueOf(r), 0)),
+    byMethod: totalsByMethod(payments).sort((a, b) => b.total - a.total),
+    shares: splitEvenly(netProfit, partners),
+    biggest: byCategory[0] ?? null,
+    recurring: sumExpenses(expenses.filter(e => RECURRING.includes(e.category))),
+  }
+}
+
+/** The method labels carry an emoji the spreadsheet has no use for. */
+const plain = (label: string) => label.replace(/\p{Extended_Pictographic}/gu, '').trim()
+
+const signedMoney = (n: number) => `${n < 0 ? '−' : ''}${formatMoney(Math.abs(n))}`
+
+const monthBounds = (month: string) => ({ from: `${month}-01`, to: `${month}-31` })
+
 export default function Accounting() {
-  const { userProfile } = useAuth()
+  const { userProfile, role } = useAuth()
   const { confirm, dialog } = useConfirm()
 
   const [month, setMonth] = useState(monthKey())
@@ -91,68 +148,21 @@ export default function Accounting() {
   // in memory. The closings collection already carries the older months.
   const { data, loading, error, reload } = useLoader(async () => {
     const [payments, expenses, reservations, closings, settings] = await Promise.all([
-      getPayments({ month }), getExpenses(), getReservations({ month }),
+      getPayments(monthBounds(month)), getExpenses(), getReservations({ month }),
       getMonthlyClosings(), getClinicSettings(),
     ])
-    const partners = Array.isArray(settings?.partners) && settings.partners.length > 0
-      ? (settings.partners as string[])
-      : DEFAULT_PARTNERS
-    return { payments, expenses, reservations, closings, partners }
-  }, [])
+    return { payments, expenses, reservations, closings, settings }
+  }, [month])
 
   const partners = useMemo(
     () => partnersFor(data?.settings ?? null, branch),
     [data, branch]
   )
 
-  // ─── The month's numbers ──────────────────────────────────────────────────
-  const book = useMemo(() => {
-    // Every figure below is one line's alone — money in, money out, and the
-    // sessions behind it. Mixing them would be mixing two sets of owners.
-    const payments = (data?.payments ?? [])
-      .filter(p => asBranch(p.branch) === branch && monthOf(p) === month)
-    const expenses = (data?.expenses ?? [])
-      .filter(e => asBranch(e.branch) === branch && monthOf(e) === month)
-    const sessions = (data?.reservations ?? []).filter(
-      r => branchOfReservation(r) === branch &&
-        (r.date ?? '').startsWith(month) && r.status !== 'cancelled'
-    )
-
-    const revenue = payments.reduce((s, p) => s + toNumber(p.amount), 0)
-    const totalExpenses = expenses.reduce((s, e) => s + toNumber(e.amount), 0)
-    const netProfit = revenue - totalExpenses
-    const billed = sessions.reduce((s, r) => s + toNumber(r.price_at_booking), 0)
-
-    const byCategory = categories
-      .map(c => ({
-        ...c,
-        total: expenses.filter(e => e.category === c.value).reduce((s, e) => s + toNumber(e.amount), 0),
-      }))
-      .filter(c => c.total > 0)
-      .sort((a, b) => b.total - a.total)
-
-    const byMethod = Object.entries(
-      payments.reduce<Record<string, number>>((acc, p) => {
-        const key = p.method ?? 'cash'
-        acc[key] = (acc[key] ?? 0) + toNumber(p.amount)
-        return acc
-      }, {})
-    ).sort((a, b) => b[1] - a[1])
-
-    // The partners split whatever is left after expenses, equally.
-    const share = partners.length > 0 ? netProfit / partners.length : 0
-
-    const biggest = byCategory[0] ?? null
-    const recurring = expenses
-      .filter(e => RECURRING.includes(e.category as ExpenseCategory))
-      .reduce((s, e) => s + toNumber(e.amount), 0)
-
-    return {
-      payments, expenses, sessions, revenue, totalExpenses, netProfit,
-      billed, outstanding: Math.max(0, billed - revenue),
-      byCategory, byMethod, share, biggest, recurring,
-    }
-  }, [data, month, partners, branch])
+  const book = useMemo(
+    () => bookOf({ ...EMPTY_BOOK, ...data }, month, branch, partners),
+    [data, month, partners, branch]
+  )
 
   const closing = useMemo(
     () => (data?.closings ?? []).find(
@@ -160,6 +170,10 @@ export default function Accounting() {
     ) ?? null,
     [data, month, branch]
   )
+
+  /** Signed off: nothing dated in it may change until the owner reopens it. */
+  const locked = closing?.locked === true
+  const ended = month < monthKey()
 
   /** This line's closings only — the جرد tab lists one book at a time. */
   const branchClosings = useMemo(
@@ -181,9 +195,10 @@ export default function Accounting() {
   const [expenseModal, setExpenseModal] = useState(false)
   const [editTarget, setEditTarget] = useState<Expense | null>(null)
   const [saving, setSaving] = useState(false)
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<ExpenseForm>()
+  const { register, control, handleSubmit, reset, formState: { errors } } = useForm<ExpenseForm>()
 
   function openExpense(e?: Expense) {
+    if (locked) return
     setEditTarget(e ?? null)
     reset({
       title: e?.title ?? '',
@@ -197,13 +212,18 @@ export default function Accounting() {
     setExpenseModal(true)
   }
 
+  /** An expense dated in another month leaves this screen — say where it went. */
+  function savedIn(message: string, date: string) {
+    return monthKey(date) === month ? message : `${message} في حسابات ${formatMonthAr(monthKey(date))}`
+  }
+
   async function onSubmitExpense(values: ExpenseForm) {
     setSaving(true)
     try {
       const payload = {
         title: values.title.trim(),
         category: values.category,
-        amount: toNumber(values.amount),
+        amount: values.amount,
         date: values.date,
         note: values.note?.trim() ?? '',
         // Lands in whichever book is open. A cost the two lines share has to
@@ -212,15 +232,15 @@ export default function Accounting() {
         branch,
       }
       if (editTarget) {
-        await updateExpense(editTarget.id, payload)
-        toast.success('تم تعديل المصروف')
+        await updateExpense(editTarget.id, payload, userProfile)
+        toast.success(savedIn('تم تعديل المصروف', values.date))
       } else {
         await createExpense({
           ...payload,
           created_by: userProfile?.uid ?? '',
           created_by_name: userProfile?.name ?? '',
         })
-        toast.success('تم إضافة المصروف')
+        toast.success(savedIn('تم إضافة المصروف', values.date))
       }
       setExpenseModal(false)
       reload()
@@ -240,7 +260,7 @@ export default function Accounting() {
     })
     if (!ok) return
     try {
-      await softDeleteExpense(e.id)
+      await softDeleteExpense(e.id, userProfile)
       toast.success('تم المسح')
       reload()
     } catch (err) {
@@ -253,27 +273,47 @@ export default function Accounting() {
 
   async function handleClose() {
     const ok = await confirm({
-      title: closing ? 'إعادة الجرد' : 'إقفال الشهر',
-      message: closing
-        ? `جرد ${BRANCH_INFO[branch].name} لشهر ${formatMonthAr(month)} هيتحدّث بالأرقام الحالية.`
-        : `هيتسجل جرد ${BRANCH_INFO[branch].name} لشهر ${formatMonthAr(month)} بصافي ربح ${formatMoney(book.netProfit)}، ونصيب كل شريكة ${formatMoney(book.share)}. الخط التاني بيتقفل لوحده.`,
-      confirmLabel: closing ? 'تحديث الجرد' : 'إقفال الشهر',
+      title: 'إقفال الشهر',
+      message: (
+        <div className="space-y-2">
+          <p>
+            هيتقفل {BRANCH_INFO[branch].name} لشهر {formatMonthAr(month)} بصافي{' '}
+            {profitable ? 'ربح' : 'خسارة'} {formatMoney(Math.abs(book.netProfit))}. الفرع التاني بيتقفل لوحده.
+          </p>
+          {book.shares.map(p => <p key={p.name}>نصيب {p.name}: {signedMoney(p.amount)}</p>)}
+          <p className="font-semibold">
+            بعد الإقفال مش هينفع يتضاف أو يتعدل أو يتمسح أي دفع أو مصروف في الشهر ده، إلا لو المدير العام فتحه.
+          </p>
+        </div>
+      ),
+      confirmLabel: 'إقفال الشهر',
     })
     if (!ok) return
 
     setClosingBusy(true)
     try {
+      // What gets signed off is what's recorded now, not what this tab loaded
+      // an hour ago — and if the two differ, she agrees to the new figures first.
+      const [payments, expenses, reservations] = await Promise.all([
+        getPayments(monthBounds(month)), getExpenses(), getReservations({ month }),
+      ])
+      const fresh = bookOf({ payments, expenses, reservations }, month, branch, partners)
+      if (fresh.revenue !== book.revenue || fresh.totalExpenses !== book.totalExpenses) {
+        toast.error('الأرقام اتغيرت من ساعة ما فتحتي الصفحة — راجعيها واقفلي تاني')
+        reload()
+        return
+      }
       await saveMonthlyClosing(month, branch, {
-        total_revenue: book.revenue,
-        total_expenses: book.totalExpenses,
-        net_profit: book.netProfit,
-        partners: partners.map(name => ({ name, amount: book.share })),
-        payments_count: book.payments.length,
-        sessions_count: book.sessions.length,
+        total_revenue: fresh.revenue,
+        total_expenses: fresh.totalExpenses,
+        net_profit: fresh.netProfit,
+        partners: fresh.shares,
+        payments_count: fresh.payments.length,
+        sessions_count: fresh.sessions.length,
         closed_by: userProfile?.uid ?? '',
         closed_by_name: userProfile?.name ?? '',
-      })
-      toast.success('تم حفظ الجرد ✅')
+      }, userProfile)
+      toast.success('الشهر اتقفل ✅')
       reload()
     } catch (err) {
       toast.error(messageFor(err))
@@ -282,10 +322,58 @@ export default function Accounting() {
     }
   }
 
+  async function handleReopen() {
+    const ok = await confirm({
+      title: 'فتح الشهر تاني',
+      message: `حسابات ${BRANCH_INFO[branch].name} لشهر ${formatMonthAr(month)} هتتفتح للتعديل. الجرد القديم هيفضل محفوظ لحد ما تقفلي الشهر تاني بالأرقام الجديدة.`,
+      confirmLabel: 'فتح الشهر',
+      danger: true,
+    })
+    if (!ok) return
+    setClosingBusy(true)
+    try {
+      await reopenMonth(month, branch, userProfile)
+      toast.success('الشهر اتفتح — متنسيش تقفليه تاني')
+      reload()
+    } catch (err) {
+      toast.error(messageFor(err))
+    } finally {
+      setClosingBusy(false)
+    }
+  }
+
+  function exportCsv() {
+    const incoming = book.payments.map(p => {
+      const refund = p.kind === 'refund'
+      return [
+        p.date, refund ? 'استرداد' : 'تحصيل', p.package_id ? 'باكدچ' : 'جلسة', p.client_name ?? '',
+        plain(methodLabel(p.method)), refund ? '' : toNumber(p.amount), refund ? toNumber(p.amount) : '',
+        p.note ?? '', p.staff_name ?? '',
+      ]
+    })
+    const outgoing = book.expenses.map(e => [
+      e.date, 'مصروف', `${categoryOf(e.category).label} — ${e.title}`, '', '', '', toNumber(e.amount),
+      e.note ?? '', e.created_by_name ?? '',
+    ])
+    const summary = (label: string, value: number) => ['', label, '', '', '', value, '', '', '']
+    downloadCsv(
+      `حسابات-${branch}-${month}`,
+      ['التاريخ', 'النوع', 'البند', 'العميلة', 'طريقة الدفع', 'داخل', 'خارج', 'ملاحظة', 'سجلتها'],
+      [
+        ...[...incoming, ...outgoing].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        [],
+        summary('صافي التحصيلات', book.revenue),
+        summary('إجمالي المصاريف', book.totalExpenses),
+        summary('صافي الربح', book.netProfit),
+        ...book.shares.map(p => summary(`نصيب ${p.name}`, p.amount)),
+      ]
+    )
+  }
+
   const profitable = book.netProfit >= 0
 
   return (
-    <div>
+    <div dir="rtl">
       <PageHeader
         title="الحسابات والجرد الشهري"
         subtitle={`${BRANCH_INFO[branch].name} — التحصيلات والمصاريف وصافي الربح بين الشريكتين`}
@@ -327,13 +415,31 @@ export default function Accounting() {
         <ErrorState message={error} onRetry={reload} />
       ) : (
         <>
-          {closing && (
-            <div
-              className="rounded-2xl px-4 py-3 mb-5 text-sm border"
-              style={{ backgroundColor: '#ECFDF5', borderColor: '#A7F3D0', color: '#065F46' }}
-            >
-              ✅ الشهر ده متقفل — الجرد اتحفظ بواسطة {closing.closed_by_name || '—'}
-              {' '}بصافي ربح {formatMoney(closing.net_profit)}
+          {locked && closing && (
+            <div className="mb-5">
+              <Notice tone="ok">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    🔒 <b>الشهر مقفول</b> — قفلته {closing.closed_by_name || '—'} بصافي {signedMoney(toNumber(closing.net_profit))}.
+                    مفيش دفع أو مصروف يتغير فيه.
+                  </span>
+                  {role === 'super_admin' ? (
+                    <Button
+                      size="sm" variant="outline" className="ms-auto" loading={closingBusy} onClick={handleReopen}
+                    >
+                      فتح الشهر
+                    </Button>
+                  ) : <span className="ms-auto text-xs">المدير العام بس يقدر يفتحه</span>}
+                </div>
+              </Notice>
+            </div>
+          )}
+          {closing && !locked && (
+            <div className="mb-5">
+              <Notice tone="warn">
+                🔓 الشهر ده اتعمله جرد قبل كده بصافي {signedMoney(toNumber(closing.net_profit))}، وهو دلوقتي مفتوح للتعديل —
+                اقفليه تاني عشان الجرد يتحدث.
+              </Notice>
             </div>
           )}
 
@@ -342,7 +448,7 @@ export default function Accounting() {
               tabs={[
                 { value: 'overview' as const, label: 'نظرة عامة' },
                 { value: 'expenses' as const, label: 'المصاريف', count: book.expenses.length },
-                { value: 'closings' as const, label: 'الجرد المحفوظ', count: data?.closings.length ?? 0 },
+                { value: 'closings' as const, label: 'الجرد المحفوظ', count: branchClosings.length },
               ]}
               value={tab}
               onChange={setTab}
@@ -354,10 +460,12 @@ export default function Accounting() {
             <div className="space-y-6">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <StatCard
-                  label="إجمالي التحصيلات"
-                  value={formatMoney(book.revenue)}
+                  label="صافي التحصيلات"
+                  value={signedMoney(book.revenue)}
                   icon="💰" color={C.green}
-                  hint={`${book.payments.length} عملية دفع`}
+                  hint={book.refunded > 0
+                    ? `بعد خصم استرداد ${formatMoney(book.refunded)}`
+                    : `${book.payments.length} عملية دفع`}
                 />
                 <StatCard
                   label="إجمالي المصاريف"
@@ -372,7 +480,7 @@ export default function Accounting() {
                   color={profitable ? C.green : C.red}
                 />
                 <StatCard
-                  label="عدد الجلسات"
+                  label="جلسات تمت"
                   value={book.sessions.length}
                   icon="📅"
                   hint={`فواتير بـ ${formatMoney(book.billed)}`}
@@ -382,10 +490,10 @@ export default function Accounting() {
               {/* Partner split */}
               <section>
                 <h2 className="text-sm font-bold mb-3" style={{ color: C.primary }}>
-                  توزيع صافي الربح (بالتساوي بين {partners.length} شريكات)
+                  توزيع {profitable ? 'صافي الربح' : 'الخسارة'} (بالتساوي بين {partners.length} شريكات)
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                  {partners.map(name => (
+                  {book.shares.map(({ name, amount }) => (
                     <div
                       key={name}
                       className="bg-white rounded-2xl p-5 border shadow-sm flex items-center gap-4"
@@ -400,7 +508,7 @@ export default function Accounting() {
                       <div className="min-w-0">
                         <p className="text-sm text-gray-500">نصيب {name}</p>
                         <p className="text-xl font-bold" style={{ color: profitable ? C.green : C.red }}>
-                          {profitable ? '' : '−'}{formatMoney(Math.abs(book.share))}
+                          {signedMoney(amount)}
                         </p>
                       </div>
                     </div>
@@ -410,14 +518,20 @@ export default function Accounting() {
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Breakdown
+                  title="التحصيلات من إيه"
+                  empty="مفيش تحصيلات الشهر ده"
+                  total={book.revenue}
+                  rows={book.payments.length === 0 ? [] : [
+                    { key: 'sessions', label: '✨ جلسات', total: book.sessionRevenue },
+                    { key: 'packages', label: '🎁 بيع باكدجات', total: book.packageRevenue },
+                  ]}
+                  color={C.green}
+                />
+                <Breakdown
                   title="التحصيلات حسب طريقة الدفع"
                   empty="مفيش تحصيلات الشهر ده"
                   total={book.revenue}
-                  rows={book.byMethod.map(([method, total]) => ({
-                    key: method,
-                    label: methodLabels[method] ?? method,
-                    total,
-                  }))}
+                  rows={book.byMethod.map(m => ({ key: m.method, label: m.label, total: m.total }))}
                   color={C.green}
                 />
                 <Breakdown
@@ -440,9 +554,19 @@ export default function Accounting() {
                 </p>
               )}
 
-              <Button onClick={handleClose} loading={closingBusy} className="w-full sm:w-auto">
-                {closing ? 'تحديث جرد الشهر' : `إقفال شهر ${formatMonthAr(month)}`}
-              </Button>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                {!locked && (
+                  <Button onClick={handleClose} loading={closingBusy} disabled={!ended}>
+                    🔒 إقفال شهر {formatMonthAr(month)}
+                  </Button>
+                )}
+                <Button variant="outline" onClick={exportCsv}>⬇️ تنزيل الشهر Excel (CSV)</Button>
+                {!ended && (
+                  <p className="text-xs text-gray-500">
+                    الشهر لسه شغال — الإقفال بيتفتح بعد آخر يوم فيه، عشان الأرقام متتغيرش بعد ما تتقسم.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -471,14 +595,16 @@ export default function Accounting() {
 
               <Panel
                 title={`مصاريف ${formatMonthAr(month)}`}
-                action={<Button size="sm" onClick={() => openExpense()}>+ إضافة مصروف</Button>}
+                action={locked
+                  ? <span className="text-xs text-gray-500">🔒 الشهر مقفول</span>
+                  : <Button size="sm" onClick={() => openExpense()}>+ إضافة مصروف</Button>}
               >
                 {book.expenses.length === 0 ? (
                   <EmptyState
                     icon="🧾"
                     title="مفيش مصاريف مسجلة الشهر ده"
                     description="سجّلي الكهربا والمياه والإيجار وأي مصروف عشان الجرد يطلع صح"
-                    action={<Button onClick={() => openExpense()}>+ إضافة مصروف</Button>}
+                    action={locked ? undefined : <Button onClick={() => openExpense()}>+ إضافة مصروف</Button>}
                   />
                 ) : (
                   <div className="overflow-x-auto">
@@ -529,7 +655,7 @@ export default function Accounting() {
                                 {formatMoney(e.amount)}
                               </td>
                               <td className="px-3 py-3">
-                                <div className="flex gap-1.5 justify-end">
+                                {!locked && <div className="flex gap-1.5 justify-end">
                                   <Button size="sm" variant="outline" onClick={() => openExpense(e)}>تعديل</Button>
                                   <Button
                                     size="sm" variant="outline"
@@ -538,7 +664,7 @@ export default function Accounting() {
                                   >
                                     مسح
                                   </Button>
-                                </div>
+                                </div>}
                               </td>
                             </tr>
                           )
@@ -558,13 +684,14 @@ export default function Accounting() {
 
       <Modal
         open={expenseModal}
-        onClose={() => setExpenseModal(false)}
+        onClose={() => { if (!saving) setExpenseModal(false) }}
         title={editTarget ? 'تعديل مصروف' : 'إضافة مصروف'}
       >
         <form onSubmit={handleSubmit(onSubmitExpense)} className="space-y-4">
           <Field label="المصروف إيه؟" required error={errors.title?.message}>
             <Input
-              {...register('title', { required: 'اكتبي اسم المصروف' })}
+              {...register('title', { validate: v => v.trim().length >= 2 || 'اكتبي اسم المصروف' })}
+              maxLength={120}
               invalid={!!errors.title}
               placeholder="مثال: فاتورة كهربا شهر يوليو"
             />
@@ -578,26 +705,31 @@ export default function Accounting() {
               </Select>
             </Field>
             <Field label="المبلغ (جنيه)" required error={errors.amount?.message}>
-              <Input
-                {...register('amount', {
-                  required: 'اكتبي المبلغ',
-                  validate: v => toNumber(v) > 0 || 'المبلغ لازم يكون أكبر من صفر',
-                })}
-                invalid={!!errors.amount}
-                type="number" inputMode="numeric" min={1} dir="ltr"
-                className="font-semibold"
+              <Controller
+                control={control}
+                name="amount"
+                rules={{ validate: v => { const r = parseAmount(v); return r.ok || r.error } }}
+                render={({ field }) => (
+                  <MoneyInput label="المبلغ" value={field.value ?? ''} onChange={field.onChange} invalid={!!errors.amount} />
+                )}
               />
             </Field>
           </div>
           <Field label="التاريخ" required error={errors.date?.message}>
-            <Input {...register('date', { required: 'اختاري التاريخ' })} invalid={!!errors.date} type="date" />
+            <Input
+              {...register('date', {
+                validate: v => !isISODate(v) ? 'اختاري التاريخ'
+                  : v <= todayISO() || 'مينفعش تسجلي مصروف بتاريخ لسه مجاش',
+              })}
+              invalid={!!errors.date} type="date" max={todayISO()}
+            />
           </Field>
           <Field label="ملاحظة">
-            <Textarea {...register('note')} rows={2} placeholder="اختياري" />
+            <Textarea {...register('note')} rows={2} maxLength={500} placeholder="اختياري" />
           </Field>
           <div className="flex gap-3 pt-1">
             <Button type="submit" loading={saving} className="flex-1">حفظ</Button>
-            <Button type="button" variant="outline" className="flex-1" onClick={() => setExpenseModal(false)}>رجوع</Button>
+            <Button type="button" variant="outline" className="flex-1" disabled={saving} onClick={() => setExpenseModal(false)}>رجوع</Button>
           </div>
         </form>
       </Modal>
@@ -624,12 +756,13 @@ function Breakdown({
       ) : (
         <div className="space-y-3">
           {rows.map(row => {
-            const pct = total > 0 ? Math.round((row.total / total) * 100) : 0
+            // Refunds can take one row below zero, or past the net total.
+            const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((row.total / total) * 100))) : 0
             return (
               <div key={row.key}>
                 <div className="flex justify-between text-sm mb-1.5">
                   <span className="text-gray-600">{row.label}</span>
-                  <span className="font-semibold" style={{ color }}>{formatMoney(row.total)}</span>
+                  <span className="font-semibold" style={{ color: row.total < 0 ? C.red : color }}>{signedMoney(row.total)}</span>
                 </div>
                 <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: C.bg }}>
                   <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
@@ -671,7 +804,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <KpiCard label="شهور متقفلة" value={String(months.length)} hint={`${totals.sessions} جلسة`} />
+        <KpiCard label="شهور اتعملها جرد" value={String(months.length)} hint={`${totals.sessions} جلسة`} />
         <KpiCard label="إجمالي التحصيلات" value={formatMoney(totals.revenue)} color={C.green} />
         <KpiCard label="إجمالي المصاريف" value={formatMoney(totals.expenses)} color={C.red} />
         <KpiCard
@@ -736,7 +869,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
                   >
                     <td className="px-3 py-3">
                       <p className="font-semibold whitespace-nowrap" style={{ color: C.primary }}>
-                        {formatMonthAr(c.month)}
+                        {c.locked ? '🔒' : '🔓'} {formatMonthAr(c.month)}
                       </p>
                       <p className="text-[11px] text-gray-400">{c.payments_count ?? 0} عملية دفع</p>
                     </td>
@@ -751,7 +884,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
                       className="px-3 py-3 text-end font-bold whitespace-nowrap"
                       style={{ color: profitable ? C.green : C.red }}
                     >
-                      {profitable ? '' : '−'}{formatMoney(Math.abs(net))}
+                      {signedMoney(net)}
                     </td>
                     <td className="px-3 py-3 text-end">
                       <div className="flex flex-wrap gap-1.5 justify-end">
@@ -762,7 +895,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
                                 className="text-[11px] px-2.5 py-1 rounded-full whitespace-nowrap"
                                 style={{ backgroundColor: C.bg, color: C.primary }}
                               >
-                                {p.name}: {formatMoney(p.amount)}
+                                {p.name}: {signedMoney(toNumber(p.amount))}
                               </span>
                             ))
                           : <span className="text-gray-300">—</span>}

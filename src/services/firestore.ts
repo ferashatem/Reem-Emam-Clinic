@@ -1,30 +1,19 @@
 import {
-  collection, doc, getDoc, getDocs, getCountFromServer, addDoc, updateDoc, query,
-  where, onSnapshot, Timestamp, setDoc, runTransaction,
+  collection, doc, getDoc, getDocs, getCountFromServer, addDoc, updateDoc, query, where,
+  onSnapshot,
 } from 'firebase/firestore'
 import type { DocumentData, QueryConstraint } from 'firebase/firestore'
-import { auth, db } from './firebase'
-import { holdSlot, syncBusySlots } from './availability'
-import { monthKey, toNumber, todayISO } from '../utils/formatters'
-import { asBranch, branchOfReservation } from '../utils/branches'
+import { db } from './firebase'
+import { auditTx, bySeconds, ensure, live, must, now, requireActor, runTransaction } from './core'
+import type { Actor } from './core'
+import { closingId } from './payments'
+import { formatMoney, monthKey, todayISO } from '../utils/formatters'
+import { asBranch, branchName, branchOfReservation } from '../utils/branches'
+import { isISODate, normalizePhone, parseAmount, validateEgyptianPhone } from '../utils/validators'
 import type {
   Branch, Client, Expense, MonthlyClosing, Payment, Reservation,
   SessionReport, Service, TeamMember,
 } from '../types'
-
-const now = () => Timestamp.now()
-
-/** Maps a snapshot to `{ id, ...data }` and drops soft-deleted rows. */
-function live<T>(docs: { id: string; data: () => DocumentData }[]): T[] {
-  return docs
-    .map(d => ({ id: d.id, ...d.data() }))
-    .filter((r) => (r as DocumentData).deleted_at == null) as T[]
-}
-
-function bySeconds(field: string) {
-  return (a: DocumentData, b: DocumentData) =>
-    (b[field]?.seconds ?? 0) - (a[field]?.seconds ?? 0)
-}
 
 /** Newest first by 'YYYY-MM-DD' + 'HH:mm'. */
 function byDateDesc(a: DocumentData, b: DocumentData) {
@@ -44,26 +33,6 @@ export async function getUserById(uid: string) {
 export async function getAdmins(): Promise<TeamMember[]> {
   const snap = await getDocs(collection(db, 'users'))
   return live<TeamMember>(snap.docs).sort(bySeconds('created_at'))
-}
-
-const TEAM_ROLES = ['super_admin', 'admin', 'staff']
-
-export async function createAdmin(data: DocumentData) {
-  return setDoc(doc(db, 'users', data.uid), {
-    ...data,
-    role: TEAM_ROLES.includes(data.role) ? data.role : 'admin',
-    is_active: true,
-    created_at: now(),
-    deleted_at: null,
-  })
-}
-
-export async function updateAdmin(uid: string, data: Partial<DocumentData>) {
-  return updateDoc(doc(db, 'users', uid), data)
-}
-
-export async function softDeleteAdmin(uid: string) {
-  return updateDoc(doc(db, 'users', uid), { deleted_at: now(), is_active: false })
 }
 
 // ─── Services ────────────────────────────────────────────────────────────────
@@ -96,49 +65,6 @@ export function getServices(): Promise<Service[]> {
 export async function getActiveServices(): Promise<Service[]> {
   const all = await getServices()
   return all.filter(s => s.is_active === true)
-}
-
-export async function createService(data: DocumentData) {
-  invalidateServices()
-  return addDoc(collection(db, 'services'), {
-    // A variant («كانديلا» under «ليزر») carries its parent; a main service null.
-    parent_id: data.parent_id ?? null,
-    ...data,
-    is_active: true,
-    created_at: now(),
-    deleted_at: null,
-  })
-}
-
-export async function updateService(id: string, data: Partial<DocumentData>) {
-  invalidateServices()
-  return updateDoc(doc(db, 'services', id), data)
-}
-
-/** The variants living under a service. */
-async function serviceOptionDocs(parentId: string) {
-  const snap = await getDocs(query(collection(db, 'services'), where('parent_id', '==', parentId)))
-  return snap.docs.filter(d => d.data().deleted_at == null)
-}
-
-/**
- * Hiding or showing a main service carries its variants along — a device left
- * active under a hidden «ليزر» would otherwise stay bookable on its own.
- */
-export async function setServiceActive(id: string, isActive: boolean) {
-  invalidateServices()
-  const options = await serviceOptionDocs(id)
-  await Promise.all(options.map(d => updateDoc(d.ref, { is_active: isActive })))
-  return updateDoc(doc(db, 'services', id), { is_active: isActive })
-}
-
-export async function softDeleteService(id: string) {
-  invalidateServices()
-  const options = await serviceOptionDocs(id)
-  await Promise.all(
-    options.map(d => updateDoc(d.ref, { deleted_at: now(), is_active: false }))
-  )
-  return updateDoc(doc(db, 'services', id), { deleted_at: now(), is_active: false })
 }
 
 // ─── Clients ─────────────────────────────────────────────────────────────────
@@ -175,7 +101,29 @@ export async function getClientByPhone(phone: string) {
   return { id: d.id, ...d.data() }
 }
 
-export async function createClient(data: DocumentData) {
+/** One phone, one file — a second file splits a patient's history in two. */
+async function checkClient(data: Partial<DocumentData>, exceptId?: string) {
+  const out = { ...data }
+  if ('name' in out) {
+    out.name = String(out.name ?? '').trim().slice(0, 80)
+    ensure(out.name.length >= 2, 'اكتبي اسم العميلة')
+  }
+  if ('phone' in out) {
+    ensure(validateEgyptianPhone(String(out.phone ?? '')), 'رقم التليفون مش صحيح')
+    out.phone = normalizePhone(String(out.phone))
+    const owner = await getClientByPhone(out.phone) as Client | null
+    ensure(!owner || owner.id === exceptId, `الرقم ده متسجل على ملف «${owner?.name ?? ''}»`)
+  }
+  if (out.age != null && out.age !== '') {
+    const age = Number(out.age)
+    ensure(Number.isInteger(age) && age >= 1 && age <= 120, 'السن مش صحيح')
+    out.age = age
+  }
+  return out
+}
+
+export async function createClient(input: DocumentData) {
+  const data = await checkClient({ name: '', phone: '', ...input })
   return addDoc(collection(db, 'clients'), {
     ...data,
     created_at: now(),
@@ -184,21 +132,70 @@ export async function createClient(data: DocumentData) {
 }
 
 export async function updateClient(id: string, data: Partial<DocumentData>) {
-  return updateDoc(doc(db, 'clients', id), data)
-}
-
-export async function softDeleteClient(id: string) {
-  return updateDoc(doc(db, 'clients', id), { deleted_at: now() })
+  return updateDoc(doc(db, 'clients', id), await checkClient(data, id))
 }
 
 // ─── Reservations ────────────────────────────────────────────────────────────
 
-export async function getReservations(
-  filters?: { adminId?: string; date?: string; month?: string; status?: string }
-): Promise<Reservation[]> {
-  const snap = await getDocs(collection(db, 'reservations'))
-  let results = live<Reservation>(snap.docs).sort(byDateDesc)
+/**
+ * Bookings, narrowed **on the server**.
+ *
+ * `date`, `month` and `from`/`to` all become real query constraints, so a screen
+ * that wants one day downloads one day. Reading the whole collection and
+ * filtering here is what the bill is actually made of: every screen paid for
+ * every booking the clinic had ever taken, and the price grew with the archive.
+ *
+ * Only `date` is constrained server-side at a time (a single range on one field
+ * needs no composite index). `adminId` and `status` still filter here — by then
+ * the set is already small.
+ */
+export interface ReservationFilters {
+  adminId?: string
+  date?: string
+  month?: string
+  status?: string
+  /** One line's bookings, read off each booking's own snapshot. */
+  branch?: Branch
+  /** Inclusive 'YYYY-MM-DD' bounds. `from` alone means "from then on". */
+  from?: string
+  to?: string
+  /**
+   * Only what still owes money, however old it is. Money outstanding must
+   * never fall off the end of a date window — a debt from last spring is
+   * still a debt — and the set stays small on its own, because a clinic that
+   * collects its money has few of these.
+   */
+  unsettled?: boolean
+}
 
+/** The server-side half of a filter, shared by the read and the listener. */
+function reservationQuery(filters?: ReservationFilters) {
+  const clauses: QueryConstraint[] = []
+
+  if (filters?.unsettled) {
+    clauses.push(where('payment_status', 'in', ['unpaid', 'partial']))
+  } else if (filters?.date) {
+    clauses.push(where('date', '==', filters.date))
+  } else if (filters?.month) {
+    clauses.push(where('date', '>=', `${filters.month}-01`))
+    clauses.push(where('date', '<=', `${filters.month}-31`))
+  } else {
+    if (filters?.from) clauses.push(where('date', '>=', filters.from))
+    if (filters?.to) clauses.push(where('date', '<=', filters.to))
+  }
+
+  return clauses.length
+    ? query(collection(db, 'reservations'), ...clauses)
+    : query(collection(db, 'reservations'))
+}
+
+/** The client-side half — fields a single-field index can't cover for free. */
+function narrowReservations(rows: Reservation[], filters?: ReservationFilters) {
+  let results = rows
+  if (filters?.branch) {
+    const branch = filters.branch
+    results = results.filter(r => branchOfReservation(r) === branch)
+  }
   if (filters?.adminId) results = results.filter(r => r.admin_id === filters.adminId)
   if (filters?.status) results = results.filter(r => r.status === filters.status)
   return results
@@ -237,92 +234,7 @@ export async function getReservationsByClient(clientId: string): Promise<Reserva
   return live<Reservation>(snap.docs).sort(byDateDesc)
 }
 
-/**
- * Republishes the name-free slot mirror the public booking form reads.
- * Best-effort on purpose: the mirror is a courtesy to the visitor, so a failure
- * here must never lose a booking that was already written.
- */
-async function refreshAvailability(...dates: (string | null | undefined)[]) {
-  const unique = [...new Set(dates.filter((d): d is string => !!d))]
-  if (unique.length === 0) return
-  // Bookings made before sessions had lengths carry none, so the mirror asks
-  // the catalogue how long each one runs rather than writing off a whole hour.
-  const services = await getServices().catch(() => [] as Service[])
-  for (const date of unique) {
-    try {
-      await syncBusySlots(date, await getReservations({ date }), services)
-    } catch { /* the bookings are the source of truth — the mirror can lag */ }
-  }
-}
-
-export async function createReservation(data: DocumentData) {
-  const ref = await addDoc(collection(db, 'reservations'), {
-    status: 'pending',
-    paid_amount: 0,
-    payment_status: 'unpaid',
-    ...data,
-    created_at: now(),
-    deleted_at: null,
-  })
-
-  // A visitor can't read the day to rebuild it, so she just claims her own hour.
-  if (auth.currentUser) await refreshAvailability(data.date as string)
-  else {
-    try {
-      await holdSlot(
-        String(data.date ?? ''),
-        String(data.time ?? ''),
-        data.duration_minutes as number | null | undefined,
-        // Her hour is claimed in the room she booked — the other line's day
-        // must not move because of a booking that isn't in it.
-        asBranch(data.branch)
-      )
-    } catch { /* the request is in — the desk's next write fixes the mirror */ }
-  }
-
-  return ref
-}
-
-export async function updateReservation(id: string, data: Partial<DocumentData>) {
-  const ref = doc(db, 'reservations', id)
-  // Pricing and payment edits don't move anyone's hour — only re-read the
-  // booking when the change could free or claim a slot. A different session
-  // length changes how much of the hour is left, so it counts too.
-  const movesSlot = 'date' in data || 'time' in data || 'status' in data ||
-    'duration_minutes' in data
-  const before = movesSlot ? (await getDoc(ref)).data() : null
-
-  await updateDoc(ref, data)
-  if (movesSlot) await refreshAvailability(before?.date, data.date as string)
-}
-
-export async function softDeleteReservation(id: string) {
-  const ref = doc(db, 'reservations', id)
-  const before = (await getDoc(ref)).data()
-  await updateDoc(ref, { deleted_at: now() })
-  await refreshAvailability(before?.date)
-}
-
 // ─── Timetable ───────────────────────────────────────────────────────────────
-
-export async function getTimetable(adminId: string, startDay: string, endDay: string) {
-  const q = query(
-    collection(db, 'timetable'),
-    where('admin_id', '==', adminId),
-    where('day', '>=', startDay),
-    where('day', '<=', endDay)
-  )
-  const snap = await getDocs(q)
-  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
-}
-
-export async function createTimetableSlot(data: DocumentData) {
-  return addDoc(collection(db, 'timetable'), data)
-}
-
-export async function updateTimetableSlot(id: string, data: Partial<DocumentData>) {
-  return updateDoc(doc(db, 'timetable', id), data)
-}
 
 // ─── Session Reports ─────────────────────────────────────────────────────────
 
@@ -344,14 +256,6 @@ export async function getSessionReportsByClient(clientId: string): Promise<Sessi
     .sort(bySeconds('created_at'))
 }
 
-export async function createSessionReport(data: DocumentData) {
-  return addDoc(collection(db, 'session_reports'), {
-    ...data,
-    session_date: now(),
-    created_at: now(),
-  })
-}
-
 // ─── Reviews ─────────────────────────────────────────────────────────────────
 
 export async function getReviews() {
@@ -367,7 +271,16 @@ export async function updateReview(id: string, data: Partial<DocumentData>) {
 
 /** Collections, narrowed on the server for the same reason as the bookings. */
 export async function getPayments(
-  filters?: { staffId?: string; date?: string; month?: string; clientId?: string }
+  filters?: {
+    staffId?: string
+    date?: string
+    month?: string
+    clientId?: string
+    branch?: Branch
+    /** Inclusive 'YYYY-MM-DD' bounds. */
+    from?: string
+    to?: string
+  }
 ): Promise<Payment[]> {
   const clauses: QueryConstraint[] = []
 
@@ -404,133 +317,6 @@ export function monthOf(p: { month?: string; date?: string }): string {
   return p.month ?? (p.date ?? '').slice(0, 7)
 }
 
-/**
- * Records a payment and keeps the linked reservation's paid_amount /
- * payment_status in sync, atomically — so the accounting totals and the
- * booking row can never drift apart.
- */
-export async function createPayment(data: DocumentData) {
-  const paymentRef = doc(collection(db, 'payments'))
-  const amount = toNumber(data.amount)
-  const date = data.date || todayISO()
-  const reservationId: string | null = data.reservation_id || null
-
-  await runTransaction(db, async (tx) => {
-    let reservationUpdate: { ref: ReturnType<typeof doc>; paid: number; total: number } | null = null
-    // The books are kept per line, so the money has to land in the same one
-    // that sold the session. Read off the booking rather than trusted from the
-    // caller — the screen collecting it may be showing both lines at once.
-    let branch = asBranch(data.branch)
-
-    if (reservationId) {
-      const resRef = doc(db, 'reservations', reservationId)
-      const resSnap = await tx.get(resRef)
-      if (resSnap.exists()) {
-        const res = resSnap.data() as Reservation
-        branch = branchOfReservation(res)
-        reservationUpdate = {
-          ref: resRef,
-          paid: toNumber(res.paid_amount) + amount,
-          total: toNumber(res.price_at_booking),
-        }
-      }
-    }
-
-    tx.set(paymentRef, {
-      ...data,
-      branch,
-      amount,
-      date,
-      month: monthKey(date),
-      reservation_id: reservationId,
-      created_at: now(),
-      deleted_at: null,
-    })
-
-    if (reservationUpdate) {
-      tx.update(reservationUpdate.ref, {
-        paid_amount: reservationUpdate.paid,
-        payment_status: paymentStatusFor(reservationUpdate.paid, reservationUpdate.total),
-      })
-    }
-  })
-
-  return paymentRef
-}
-
-/**
- * Prices a finished session and marks it done. Whoever is at the desk when the
- * patient stands up records the agreed total; the money itself is taken against
- * it via `createPayment`.
- *
- * Runs as a transaction because `payment_status` has to be re-derived against
- * the new total: a client who paid a deposit against an unpriced booking would
- * otherwise be left marked "paid" once a real total lands.
- */
-export async function closeSession(input: {
-  reservationId: string
-  /** Final agreed total, after any discount. */
-  total: number
-}) {
-  const total = toNumber(input.total)
-  const resRef = doc(db, 'reservations', input.reservationId)
-
-  await runTransaction(db, async (tx) => {
-    const resSnap = await tx.get(resRef)
-    if (!resSnap.exists()) throw new Error('الحجز ده مش موجود')
-
-    const paid = toNumber((resSnap.data() as Reservation).paid_amount)
-
-    tx.update(resRef, {
-      price_at_booking: total,
-      priced_at: now(),
-      status: 'completed',
-      payment_status: paymentStatusFor(paid, total),
-    })
-  })
-}
-
-/** Soft-deletes a payment and rolls its amount back off the reservation. */
-export async function softDeletePayment(id: string) {
-  const paymentRef = doc(db, 'payments', id)
-
-  await runTransaction(db, async (tx) => {
-    const paySnap = await tx.get(paymentRef)
-    if (!paySnap.exists()) throw new Error('Payment not found')
-    const payment = paySnap.data() as Payment
-    if (payment.deleted_at) return // already deleted — nothing to roll back
-
-    let reservationUpdate: { ref: ReturnType<typeof doc>; paid: number; total: number } | null = null
-    if (payment.reservation_id) {
-      const resRef = doc(db, 'reservations', payment.reservation_id)
-      const resSnap = await tx.get(resRef)
-      if (resSnap.exists()) {
-        const res = resSnap.data() as Reservation
-        reservationUpdate = {
-          ref: resRef,
-          paid: Math.max(0, toNumber(res.paid_amount) - toNumber(payment.amount)),
-          total: toNumber(res.price_at_booking),
-        }
-      }
-    }
-
-    tx.update(paymentRef, { deleted_at: now() })
-
-    if (reservationUpdate) {
-      tx.update(reservationUpdate.ref, {
-        paid_amount: reservationUpdate.paid,
-        payment_status: paymentStatusFor(reservationUpdate.paid, reservationUpdate.total),
-      })
-    }
-  })
-}
-
-export function paymentStatusFor(paid: number, total: number): 'unpaid' | 'partial' | 'paid' {
-  if (paid <= 0) return 'unpaid'
-  if (total > 0 && paid < total) return 'partial'
-  return 'paid'
-}
-
 // ─── Expenses (المصاريف) ─────────────────────────────────────────────────────
 
 export async function getExpenses(
@@ -546,27 +332,67 @@ export async function getExpenses(
   return results
 }
 
-export async function createExpense(data: DocumentData) {
-  const date = data.date || todayISO()
-  return addDoc(collection(db, 'expenses'), {
-    ...data,
-    amount: toNumber(data.amount),
-    date,
-    month: monthKey(date),
-    created_at: now(),
-    deleted_at: null,
+function checkExpense(data: Partial<DocumentData>): DocumentData {
+  const out: DocumentData = { ...data }
+  if ('title' in out) {
+    out.title = String(out.title ?? '').trim().slice(0, 120)
+    ensure(out.title.length >= 2, 'اكتبي بند المصروف')
+  }
+  if ('amount' in out) out.amount = must(parseAmount(out.amount))
+  if ('date' in out) {
+    ensure(isISODate(out.date), 'التاريخ مش صحيح')
+    ensure(out.date <= todayISO(), 'مينفعش تسجلي مصروف بتاريخ لسه مجاش')
+    out.month = monthKey(out.date)
+  }
+  return out
+}
+
+/** The month being written to must still be open — the rules enforce the same. */
+async function assertOpen(date: string, branch: Branch) {
+  const closing = await getMonthlyClosing(monthKey(date), branch)
+  ensure(!closing?.locked, `حسابات شهر ${monthKey(date)} اتقفلت — المدير العام يقدر يفتحها`)
+}
+
+export async function createExpense(input: DocumentData) {
+  const data = checkExpense({ title: '', amount: '', ...input, date: input.date || todayISO() })
+  await assertOpen(data.date, asBranch(data.branch))
+  return addDoc(collection(db, 'expenses'), { ...data, created_at: now(), deleted_at: null })
+}
+
+export async function updateExpense(id: string, input: Partial<DocumentData>, actorIn?: Actor | null) {
+  const actor = requireActor(actorIn)
+  const ref = doc(db, 'expenses', id)
+  const before = (await getDoc(ref)).data() as Expense | undefined
+  ensure(before && !before.deleted_at, 'المصروف ده مش موجود')
+  const data = checkExpense(input)
+  await assertOpen(before.date, asBranch(before.branch))
+  if (data.date) await assertOpen(data.date, asBranch(data.branch ?? before.branch))
+  return runTransaction(db, async tx => {
+    const fresh = (await tx.get(ref)).data() as Expense | undefined
+    ensure(fresh && !fresh.deleted_at, 'المصروف ده مش موجود')
+    tx.update(ref, data)
+    auditTx(tx, actor, {
+      action: 'expense.update', entity: 'expense', entity_id: id,
+      summary: `تعديل مصروف «${fresh.title}» من ${formatMoney(fresh.amount)} إلى «${data.title ?? fresh.title}» ${formatMoney(data.amount ?? fresh.amount)}`,
+    })
   })
 }
 
-export async function updateExpense(id: string, data: Partial<DocumentData>) {
-  const patch: DocumentData = { ...data }
-  if (patch.amount !== undefined) patch.amount = toNumber(patch.amount)
-  if (patch.date) patch.month = monthKey(patch.date as string)
-  return updateDoc(doc(db, 'expenses', id), patch)
-}
-
-export async function softDeleteExpense(id: string) {
-  return updateDoc(doc(db, 'expenses', id), { deleted_at: now() })
+export async function softDeleteExpense(id: string, actorIn?: Actor | null) {
+  const actor = requireActor(actorIn)
+  const ref = doc(db, 'expenses', id)
+  const before = (await getDoc(ref)).data() as Expense | undefined
+  ensure(before && !before.deleted_at, 'المصروف ده مش موجود')
+  await assertOpen(before.date, asBranch(before.branch))
+  return runTransaction(db, async tx => {
+    const fresh = (await tx.get(ref)).data() as Expense | undefined
+    ensure(fresh && !fresh.deleted_at, 'المصروف ده اتمسح بالفعل')
+    tx.update(ref, { deleted_at: now() })
+    auditTx(tx, actor, {
+      action: 'expense.delete', entity: 'expense', entity_id: id,
+      summary: `مسح مصروف «${fresh.title}» بتاريخ ${fresh.date} بقيمة ${formatMoney(fresh.amount)}`,
+    })
+  })
 }
 
 // ─── Monthly closing (الجرد الشهري) ──────────────────────────────────────────
@@ -577,15 +403,6 @@ export async function getMonthlyClosings(): Promise<MonthlyClosing[]> {
     .sort((a, b) => (b.month ?? '').localeCompare(a.month ?? ''))
 }
 
-/**
- * Where a month's closing lives. Each line signs off its own جرد, so the month
- * alone is no longer unique. The laser centre keeps the bare month it always
- * used, so the closings already signed stay exactly where they are.
- */
-export function closingId(month: string, branch: Branch): string {
-  return branch === 'laser' ? month : `${month}_${branch}`
-}
-
 export async function getMonthlyClosing(
   month: string,
   branch: Branch = 'laser'
@@ -594,17 +411,41 @@ export async function getMonthlyClosing(
   return snap.exists() ? ({ id: snap.id, ...snap.data() } as MonthlyClosing) : null
 }
 
-/** Keyed by month + line, so closing twice overwrites rather than duplicates. */
+/**
+ * Signs a month off and locks it: from here on nothing dated in it can be added,
+ * edited or voided, so the figures the partners split can't move afterwards.
+ */
 export async function saveMonthlyClosing(
-  month: string,
-  branch: Branch,
-  data: DocumentData
+  month: string, branch: Branch, data: DocumentData, actorIn?: Actor | null
 ) {
-  return setDoc(doc(db, 'monthly_closings', closingId(month, branch)), {
-    ...data,
-    month,
-    branch,
-    closed_at: now(),
+  const actor = requireActor(actorIn)
+  ensure(/^\d{4}-(0[1-9]|1[0-2])$/.test(month), 'الشهر مش صحيح')
+  ensure(month < monthKey(), 'الشهر لسه مخلصش — الإقفال بيتعمل بعد آخر يوم فيه')
+  const ref = doc(db, 'monthly_closings', closingId(month, branch))
+  return runTransaction(db, async tx => {
+    // Two partners pressing the button together must not sign it twice.
+    const snap = await tx.get(ref)
+    ensure(!snap.data()?.locked, 'الشهر ده متقفل بالفعل')
+    tx.set(ref, { ...data, month, branch, locked: true, closed_at: now() })
+    auditTx(tx, actor, {
+      action: 'month.close', entity: 'monthly_closing', entity_id: ref.id,
+      summary: `قفل حسابات ${branchName(branch)} لشهر ${month}`,
+    })
+  })
+}
+
+/** Super admin only — reopens a month so a mistake in it can be fixed. */
+export async function reopenMonth(month: string, branch: Branch, actorIn?: Actor | null) {
+  const actor = requireActor(actorIn)
+  const ref = doc(db, 'monthly_closings', closingId(month, branch))
+  return runTransaction(db, async tx => {
+    const snap = await tx.get(ref)
+    ensure(snap.data()?.locked, 'الشهر ده مفتوح بالفعل')
+    tx.update(ref, { locked: false })
+    auditTx(tx, actor, {
+      action: 'month.reopen', entity: 'monthly_closing', entity_id: ref.id,
+      summary: `إعادة فتح حسابات ${branchName(branch)} لشهر ${month}`,
+    })
   })
 }
 
@@ -615,7 +456,6 @@ export async function getClinicSettings() {
   return snap.exists() ? snap.data() : null
 }
 
-export async function saveClinicSettings(data: DocumentData) {
-  return setDoc(doc(db, 'settings', 'clinic'), data, { merge: true })
-}
+// ─── Bookings and money live in their own modules ────────────────────────────
 
+export { closingId }

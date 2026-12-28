@@ -1,26 +1,18 @@
-import { C } from '../../theme'
-import type { Reservation, Service } from '../../types'
-import { isPerPulse } from '../../utils/pricing'
-
-const pill =
-  'inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[11px] font-semibold'
+import type { Branch, Reservation } from '../../types'
+import { BRANCH_INFO } from '../../utils/branches'
 
 /**
- * Which sessions will need a pulse count at the end of the day. Without this
- * every booking looks alike until you open it.
+ * Which line a row belongs to. Only worth showing on a view holding both —
+ * inside a single line's screen every row would carry the same badge.
  */
-export function PricingPill({
-  reservation, service, className = '',
-}: { reservation: Reservation; service?: Service | null; className?: string }) {
-  const perPulse = isPerPulse(reservation, service)
+export function BranchPill({ branch, className = '' }: { branch: Branch; className?: string }) {
+  const info = BRANCH_INFO[branch]
   return (
     <span
-      className={`${pill} ${className}`}
-      style={perPulse
-        ? { backgroundColor: '#FDF0F4', color: C.primary }
-        : { backgroundColor: '#EFF6FF', color: C.blue }}
+      className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-lg text-[11px] font-semibold ${className}`}
+      style={{ backgroundColor: `${info.color}14`, color: info.color }}
     >
-      {perPulse ? '◈ بالنبضة' : '● سعر ثابت'}
+      {info.icon} {info.short}
     </span>
   )
 }

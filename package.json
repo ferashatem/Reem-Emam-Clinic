@@ -7,7 +7,14 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dev:local": "vite --mode emulator",
+    "emulators": "firebase emulators:start --only auth,firestore,storage --project demo-reem",
+    "typecheck": "tsc -b",
+    "test": "vitest run --project unit",
+    "test:live": "vitest run --project emulator",
+    "test:emulator": "firebase emulators:exec --only auth,firestore,storage --project demo-reem \"vitest run --project emulator\"",
+    "seed:local": "node scripts/seed-emulator.mjs"
   },
   "dependencies": {
     "@emotion/cache": "^11.14.0",
@@ -26,6 +33,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@firebase/rules-unit-testing": "^5.0.2",
     "@tailwindcss/vite": "^4.3.0",
     "@types/node": "^24.12.3",
     "@types/react": "^19.2.14",
@@ -40,6 +48,7 @@
     "tailwindcss": "^4.3.0",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
-    "vite": "^8.0.12"
+    "vite": "^8.0.12",
+    "vitest": "^5.1.2"
   }
 }

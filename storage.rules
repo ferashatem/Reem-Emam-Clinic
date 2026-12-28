@@ -1,0 +1,26 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Session photos are patients' bodies: the clinic team only, images only.
+    function member() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+    function isTeam() {
+      return request.auth != null && member().is_active == true &&
+        member().role in ['super_admin', 'admin', 'staff'];
+    }
+    function isImage() {
+      return request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp|heic|heif)');
+    }
+
+    match /session_reports/{rest=**} {
+      allow read: if isTeam();
+      allow create: if isTeam() && isImage();
+    }
+    match /treatments/{rest=**} {
+      allow read: if isTeam();
+      allow create: if isTeam() && isImage();
+    }
+  }
+}

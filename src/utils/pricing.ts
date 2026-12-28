@@ -1,5 +1,6 @@
 import { formatMoney, isPastSlot, toNumber } from './formatters'
-import type { Reservation, Service } from '../types'
+import type { Payment, PaymentStatus, Reservation, Service } from '../types'
+import { roundMoney } from './validators'
 
 /**
  * A booking is priced only after its session is closed — that's the moment the
@@ -13,7 +14,7 @@ export function isPriced(r: Pick<Reservation, 'priced_at' | 'price_at_booking'>)
 /** What the client still owes. Meaningless before pricing, so it reads 0. */
 export function dueOf(r: Pick<Reservation, 'priced_at' | 'price_at_booking' | 'paid_amount'>): number {
   if (!isPriced(r)) return 0
-  return Math.max(0, toNumber(r.price_at_booking) - toNumber(r.paid_amount))
+  return Math.max(0, roundMoney(toNumber(r.price_at_booking) - toNumber(r.paid_amount)))
 }
 
 /** What a session of this service is listed at. */
@@ -44,3 +45,34 @@ export function priceLabel(
     ? { text: `سعر الجلسة ${formatMoney(listed)}`, pending: true }
     : { text: 'السعر بيتحدد بعد الجلسة', pending: true }
 }
+
+/** Money in is positive, a refund is negative. The only way to total payments. */
+export function signedAmount(p: Pick<Payment, 'kind' | 'amount'>): number {
+  const amount = toNumber(p.amount)
+  return p.kind === 'refund' ? -amount : amount
+}
+
+export function sumPayments(payments: Pick<Payment, 'kind' | 'amount'>[]): number {
+  return roundMoney(payments.reduce((s, p) => s + signedAmount(p), 0))
+}
+
+/**
+ * `priced` matters at both ends: a deposit on a session nobody has priced yet
+ * is not "paid", and a session that came to zero (free, or out of a package)
+ * is not "unpaid".
+ */
+export function paymentStatusFor(paid: number, total: number, priced = true): PaymentStatus {
+  if (!priced) return paid > 0 ? 'partial' : 'unpaid'
+  if (paid >= total) return 'paid'
+  return paid > 0 ? 'partial' : 'unpaid'
+}
+
+export const PAYMENT_METHODS = [
+  { value: 'cash', label: 'كاش 💵' },
+  { value: 'instapay', label: 'إنستا باي 📲' },
+  { value: 'wallet', label: 'محفظة 📱' },
+  { value: 'card', label: 'فيزا 💳' },
+] as const
+
+export const methodLabel = (m?: string): string =>
+  PAYMENT_METHODS.find(x => x.value === m)?.label ?? m ?? '—'

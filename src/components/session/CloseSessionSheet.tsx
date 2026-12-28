@@ -1,21 +1,27 @@
 import { useState } from 'react'
 import toast from 'react-hot-toast'
-import { closeSession, createPayment } from '../../services/firestore'
+import { getAdmins, getServices } from '../../services/firestore'
+import { getClientPackages } from '../../services/packages'
+import {
+  closeSession, createPayment, refundReservation, reopenSession,
+} from '../../services/payments'
+import type { ReceiptSource } from '../../services/receipts'
 import { useAuth } from '../../context/AuthContext'
-import { messageFor } from '../../hooks/useLoader'
+import { messageFor, useLoader } from '../../hooks/useLoader'
 import Modal from '../ui/Modal'
-import { Field, Input, Textarea, Button } from '../ui/Form'
-import { formatMoney, formatTime, todayISO, toNumber } from '../../utils/formatters'
-import { isPriced, priceOf } from '../../utils/pricing'
+import { LoadingBlock } from '../ui/Feedback'
+import { Button, Field, Input, Select, Textarea } from '../ui/Form'
+import { ChoiceCard, MethodPicker, MoneyInput, Notice, Summary } from '../money/fields'
+import { ReceiptPanel } from '../money/Receipt'
+import { stageOf } from '../money/ledger'
+import { asBranch, branchOfReservation } from '../../utils/branches'
+import { formatDateShort, formatMoney, formatTime, toNumber } from '../../utils/formatters'
+import { coversService, packageBlocker, sessionsLeft } from '../../utils/packages'
+import { dueOf, isPriced, priceOf } from '../../utils/pricing'
+import { fixedPrice } from '../../utils/services'
+import { normalizeDigits, parseAmount, parseNumber, roundMoney } from '../../utils/validators'
 import { C } from '../../theme'
-import type { PaymentMethod, Reservation, Service } from '../../types'
-
-const methods: { value: PaymentMethod; label: string }[] = [
-  { value: 'cash', label: 'كاش 💵' },
-  { value: 'instapay', label: 'إنستا باي 📲' },
-  { value: 'wallet', label: 'محفظة 📱' },
-  { value: 'card', label: 'فيزا 💳' },
-]
+import type { ClientPackage, PaymentMethod, Reservation, Service, TeamMember } from '../../types'
 
 interface Props {
   reservation: Reservation | null
@@ -25,251 +31,672 @@ interface Props {
   onSaved: () => void
 }
 
+interface Saved {
+  message: string
+  /** Left out when there is nothing to print. */
+  receipt?: ReceiptSource
+}
+
+/** Runs one save: locks the sheet, then shows the receipt or the refusal. */
+type Save = (work: () => Promise<Saved>) => Promise<void>
+
+interface PanelProps {
+  r: Reservation
+  save: Save
+  saving: boolean
+  onBack: () => void
+}
+
 /**
- * Closing a session, start to finish, on one screen: the total opens on the
- * service's listed price, and the money is taken on the spot. Whoever is at the
- * desk when the patient stands up does the whole thing — splitting it in two
- * only meant a session sat half-finished until the other person showed up.
+ * Everything that happens to a booking's money, on one screen: closing it off a
+ * package or at a price, taking what's left, and — for a partner — putting a
+ * mistake right.
  */
-export default function CloseSessionSheet({ reservation, service, onClose, onSaved }: Props) {
-  return (
-    <Modal
-      open={!!reservation}
-      onClose={onClose}
-      title={reservation ? titleFor(reservation) : ''}
-      width="max-w-lg"
-    >
-      {reservation && (
-        // Keyed so each patient opens on her own numbers rather than the last
-        // one's — the state below initializes from the booking and stays local.
-        <SessionForm
-          key={reservation.id}
-          reservation={reservation}
-          service={service}
-          onClose={onClose}
-          onSaved={onSaved}
-        />
-      )}
-    </Modal>
-  )
+export default function CloseSessionSheet({ reservation, ...props }: Props) {
+  // Keyed so each patient opens on her own numbers rather than the last one's.
+  return reservation ? <div dir="rtl"><Sheet key={reservation.id} r={reservation} {...props} /></div> : null
 }
 
 function titleFor(r: Reservation) {
-  const who = r.client_name || 'المريضة'
-  return isPriced(r) ? `تعديل الجلسة — ${who}` : `إنهاء جلسة — ${who}`
+  const who = r.client_name || 'العميلة'
+  if (stageOf(r, null) === 'early') return `عربون — ${who}`
+  return r.status === 'completed' && isPriced(r) ? `حساب الجلسة — ${who}` : `إنهاء جلسة — ${who}`
 }
 
-function SessionForm({
-  reservation: r, service, onClose, onSaved,
-}: Props & { reservation: Reservation }) {
-  const { userProfile } = useAuth()
-
-  const listed = priceOf(service)
-  const alreadyPaid = toNumber(r.paid_amount)
-
-  /**
-   * The session's total isn't negotiated at the desk: it's the service's listed
-   * price, and a session already closed keeps whatever it was closed at. This
-   * only holds a typed figure in the one case where neither exists — a service
-   * with no price yet — because otherwise the session could never be closed.
-   */
-  const [typedTotal, setTypedTotal] = useState<string | null>(
-    isPriced(r) ? String(toNumber(r.price_at_booking)) : null
-  )
-  /** True when the total is fixed and shown rather than asked for. */
-  const fixedTotal = listed > 0 || isPriced(r)
-  const [amountOverride, setAmountOverride] = useState<string | null>(null)
-  const [method, setMethod] = useState<PaymentMethod>('cash')
-  const [note, setNote] = useState('')
+function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { r: Reservation }) {
+  const { role } = useAuth()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ message: string; receipt: ReceiptSource } | null>(null)
 
-  // A session that was already closed keeps its own total; anything else is
-  // charged at the service's listed price.
-  const total = isPriced(r)
-    ? String(toNumber(r.price_at_booking))
-    : listed > 0
-      ? String(listed)
-      : typedTotal ?? ''
-  const totalValue = toNumber(total)
+  const isPartner = role === 'admin' || role === 'super_admin'
+  const stage = stageOf(r, role)
 
-  // What's left to collect against the total on screen right now — so the
-  // amount due is right before anything is even saved.
-  const remaining = Math.max(0, totalValue - alreadyPaid)
-  const amount = amountOverride ?? (remaining > 0 ? String(remaining) : '')
-  const paying = toNumber(amount)
-
-  async function submit() {
-    if (!total.trim()) return setError('اكتبي إجمالي الجلسة')
-    if (totalValue < 0) return setError('الإجمالي مينفعش يكون بالسالب')
-    if (paying < 0) return setError('المبلغ المدفوع مينفعش يكون بالسالب')
-    if (paying > remaining) {
-      return setError(`المبلغ أكبر من المطلوب (${formatMoney(remaining)}) — راجعي الرقم`)
-    }
-
+  async function save(work: () => Promise<Saved>) {
     setError(null)
     setSaving(true)
     try {
-      // Price first: the payment is recorded against this total, so it has to
-      // be on the booking before the money lands on it.
-      await closeSession({ reservationId: r.id, total: totalValue })
-
-      if (paying > 0) {
-        await createPayment({
-          client_id: r.client_id,
-          client_name: r.client_name ?? '',
-          reservation_id: r.id,
-          amount: paying,
-          method,
-          note: note.trim(),
-          date: todayISO(),
-          staff_id: userProfile?.uid ?? '',
-          staff_name: userProfile?.name ?? '',
-        })
-      }
-
-      const left = remaining - paying
-      toast.success(
-        paying > 0
-          ? left > 0
-            ? `اتسجل ${formatMoney(paying)} — فاضل ${formatMoney(left)} 💰`
-            : 'الجلسة اتقفلت والمبلغ اتحصّل بالكامل ✅'
-          : `تم إنهاء الجلسة — المطلوب ${formatMoney(remaining)} 💰`
-      )
+      const { message, receipt } = await work()
+      if (receipt) return setSaved({ message, receipt })
+      toast.success(message)
       onSaved()
     } catch (err) {
-      toast.error(messageFor(err))
+      setError(messageFor(err))
     } finally {
       setSaving(false)
     }
   }
 
+  /** Once something is saved, any way out must refresh the screen behind. */
+  function close() {
+    if (saving) return
+    if (saved) onSaved()
+    else onClose()
+  }
+
+  const panel: PanelProps = { r, save, saving, onBack: close }
+
   return (
-    <div className="space-y-5">
-      <p className="text-xs text-gray-500 rounded-xl p-3" style={{ backgroundColor: C.bg }}>
-        {r.service_name || 'خدمة'} · {formatTime(r.time)}
-      </p>
-
-      {/* The total is the service's price — read, not typed. The only thing
-          asked for here is how much of it the client is paying now. */}
-      {fixedTotal ? (
-        <div
-          className="rounded-2xl px-4 py-4 flex items-baseline justify-between gap-3"
-          style={{ backgroundColor: C.bg }}
-        >
-          <span className="text-sm text-gray-500">إجمالي الجلسة</span>
-          <span className="text-3xl font-bold tabular-nums" style={{ color: C.primary }}>
-            {formatMoney(totalValue)}
-          </span>
-        </div>
+    <Modal open onClose={close} title={titleFor(r)} width="max-w-lg">
+      {saved ? (
+        <ReceiptPanel source={saved.receipt} message={saved.message} onDone={close} />
       ) : (
-        // The service has no price on it yet, so there is nothing to charge
-        // against — the figure has to be entered once, here.
-        <Field
-          label="إجمالي الجلسة (جنيه)"
-          hint="الخدمة دي لسه مالهاش سعر — اكتبيه من «الخدمات» عشان ييجي جاهز المرة الجاية"
-        >
-          <Input
-            autoFocus
-            value={total}
-            onChange={e => { setTypedTotal(e.target.value); setAmountOverride(null); setError(null) }}
-            type="number"
-            inputMode="numeric"
-            min={0}
-            dir="ltr"
-            placeholder="0"
-            className="text-2xl! font-bold py-4! text-center tabular-nums"
-          />
-        </Field>
-      )}
+        <div className="space-y-5">
+          <p className="text-xs text-gray-500 rounded-xl p-3" style={{ backgroundColor: C.bg }}>
+            {r.service_name || 'خدمة'} · {formatDateShort(r.date)} · {formatTime(r.time)}
+          </p>
 
-      {/* The money, pre-filled with everything still owed */}
-      <Field
-        label="المبلغ المدفوع دلوقتي (جنيه)"
-        hint={
-          alreadyPaid > 0
-            ? `دفعت قبل كده ${formatMoney(alreadyPaid)} — المطلوب ${formatMoney(remaining)}`
-            : 'سيبيه فاضي لو هتدفع بعدين'
-        }
-      >
-        <div className="flex gap-2">
-          <Input
-            value={amount}
-            onChange={e => { setAmountOverride(e.target.value); setError(null) }}
-            type="number"
-            inputMode="numeric"
-            min={0}
-            dir="ltr"
-            placeholder="0"
-            className="font-semibold tabular-nums"
-          />
-          <Button
-            type="button"
-            variant="outline"
-            className="shrink-0 whitespace-nowrap"
-            onClick={() => { setAmountOverride(null); setError(null) }}
-          >
-            دفعت الكل
-          </Button>
+          {error && <Notice tone="error">{error}</Notice>}
+
+          {stage === 'unconfirmed' && (
+            <Notice tone="warn">
+              ده لسه طلب من الموقع ومالوش ملف عميلة — أكدي الحجز الأول، وبعدها تقدري تقفلي الجلسة وتسجلي الدفع.
+            </Notice>
+          )}
+          {stage === 'off' && (
+            <Notice tone="warn">
+              {r.status === 'cancelled' ? 'الحجز ده ملغي' : 'متسجل إنها محضرتش'} — مينفعش يتقفل أو يتحصّل عليه.
+            </Notice>
+          )}
+          {stage === 'locked' && (
+            <Notice tone="warn">الجلسة دي اتقفلت من غير سعر — المديرة بس تقدر تحدد سعرها.</Notice>
+          )}
+          {stage === 'early' && (
+            <>
+              <Notice>معاد الجلسة لسه مجاش، فمينفعش تتقفل دلوقتي — تقدري تاخدي عربون عليها.</Notice>
+              <CollectForm {...panel} listPrice={toNumber(service?.price)} />
+            </>
+          )}
+          {stage === 'open' && <CloseForm {...panel} service={service} />}
+          {stage === 'settled' && <Settled {...panel} isPartner={isPartner} onReceipt={setSaved} />}
+
+          {/* A deposit has to be handed back before a package can cover the
+              visit, or after a no-show — neither of which is "settled". */}
+          {stage !== 'settled' && isPartner && toNumber(r.paid_amount) > 0 && (
+            <Disclosure label="ترجيع العربون">{back => <RefundForm {...panel} onBack={back} />}</Disclosure>
+          )}
+
+          {(stage === 'unconfirmed' || stage === 'off' || stage === 'locked') && (
+            <Button type="button" variant="outline" className="w-full" onClick={close}>رجوع</Button>
+          )}
         </div>
-      </Field>
-
-      {paying > 0 && (
-        <>
-          <div className="flex flex-wrap gap-2">
-            {methods.map(m => (
-              <button
-                key={m.value}
-                type="button"
-                onClick={() => setMethod(m.value)}
-                className="px-4 py-2 rounded-full text-sm font-medium border transition-colors"
-                style={method === m.value
-                  ? { backgroundColor: C.primary, color: '#fff', borderColor: C.primary }
-                  : { backgroundColor: '#fff', color: C.text, borderColor: C.primarySoft }}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          <Textarea
-            value={note}
-            onChange={e => setNote(e.target.value)}
-            rows={2}
-            placeholder="ملاحظة على الدفعة (اختياري)"
-          />
-        </>
       )}
+    </Modal>
+  )
+}
 
-      {paying > 0 && paying < remaining && (
-        <p className="text-xs rounded-xl p-3" style={{ backgroundColor: '#FEF3C7', color: '#92400E' }}>
-          هيفضل عليها {formatMoney(remaining - paying)} — هتظهر في «مطلوب تحصيل».
-        </p>
-      )}
-      {paying === 0 && totalValue > 0 && (
-        <p className="text-xs rounded-xl p-3 leading-relaxed" style={{ backgroundColor: '#EFF6FF', color: '#1E40AF' }}>
-          💡 مش هيتسجل دفع دلوقتي — {formatMoney(remaining)} هتفضل مطلوبة منها في «مطلوب تحصيل».
-        </p>
-      )}
+function Disclosure({ label, children }: { label: string; children: (back: () => void) => React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return open
+    ? <div className="border-t pt-5" style={{ borderColor: C.primarySoft }}>{children(() => setOpen(false))}</div>
+    : <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(true)}>{label}</Button>
+}
 
-      {error && <ErrorLine>{error}</ErrorLine>}
-
-      <div className="flex gap-3">
-        <Button onClick={submit} loading={saving} className="flex-1">
-          {paying > 0 ? '✅ حفظ وتسجيل الدفع' : '✅ حفظ وإنهاء الجلسة'}
-        </Button>
-        <Button variant="outline" className="flex-1" onClick={onClose} disabled={saving}>
-          رجوع
-        </Button>
-      </div>
+function Actions({ label, saving, disabled, danger, onSubmit, onBack }: {
+  label: string
+  saving: boolean
+  disabled?: boolean
+  danger?: boolean
+  onSubmit: () => void
+  onBack: () => void
+}) {
+  return (
+    <div className="flex gap-3">
+      <Button
+        type="button" variant={danger ? 'danger' : 'primary'} className="flex-1"
+        loading={saving} disabled={disabled} onClick={onSubmit}
+      >
+        {label}
+      </Button>
+      <Button type="button" variant="outline" className="flex-1" disabled={saving} onClick={onBack}>رجوع</Button>
     </div>
   )
 }
 
-function ErrorLine({ children }: { children: React.ReactNode }) {
+const isBlank = (text: string) => text.trim() === '' || Number(normalizeDigits(text)) === 0
+
+// ─── Who did the session ─────────────────────────────────────────────────────
+
+/** The assistant closes sessions she didn't do, so hers opens on a doctor. */
+function defaultPerformer(r: Reservation, team: TeamMember[], me: { uid: string; role: string } | null): string {
+  const known = (uid?: string | null) => (uid && team.some(m => m.id === uid) ? uid : '')
+  if (r.performed_by) return known(r.performed_by)
+  if (me && me.role !== 'staff') return me.uid
+  const doctors = team.filter(m => m.role === 'admin')
+  return doctors.find(d => d.id === r.admin_id)?.id ?? doctors[0]?.id ?? ''
+}
+
+function usePerformer(r: Reservation) {
+  const { userProfile } = useAuth()
+  const team = useLoader(async () => (await getAdmins()).filter(m => m.is_active), [])
+  const [picked, setPicked] = useState<string | null>(null)
+  // With no list to choose from, whoever is closing it is the only name there is.
+  const members: { id: string; name: string }[] = team.data ?? (userProfile ? [userProfile] : [])
+  const id = picked ?? (team.data ? defaultPerformer(r, team.data, userProfile) : '')
+  const member = members.find(m => m.id === id)
+  return { ...team, members, id, setPicked, value: member ? { uid: member.id, name: member.name } : null }
+}
+
+function PerformerField({ performer: p, error }: { performer: ReturnType<typeof usePerformer>; error?: string }) {
   return (
-    <p className="text-sm rounded-xl p-3" style={{ backgroundColor: '#FEE2E2', color: '#991B1B' }}>
-      {children}
-    </p>
+    <Field label="مين عمل الجلسة" required error={error}>
+      <Select
+        value={p.id} invalid={!!error} disabled={p.loading} aria-label="مين عمل الجلسة"
+        onChange={e => p.setPicked(e.target.value)}
+      >
+        <option value="">{p.loading ? 'جارٍ التحميل...' : 'اختاري'}</option>
+        {p.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </Select>
+      {p.error && (
+        <button type="button" onClick={p.reload} className="text-xs text-red-600 underline mt-1.5">
+          أسماء الفريق متحمّلتش — حاولي تاني
+        </button>
+      )}
+    </Field>
+  )
+}
+
+// ─── Closing ─────────────────────────────────────────────────────────────────
+
+function CloseForm({ r, service, save, saving, onBack }: PanelProps & { service?: Service | null }) {
+  const { userProfile } = useAuth()
+  const performer = usePerformer(r)
+  const cover = useLoader(async () => {
+    const [packages, services] = await Promise.all([getClientPackages(r.client_id), getServices()])
+    return { packages, services }
+  }, [r.client_id])
+
+  /** Null until she chooses: a package that covers the session is the default. */
+  const [choice, setChoice] = useState<string | null>(null)
+  /** She was told the packages didn't load and chose to charge anyway. */
+  const [chargeAnyway, setChargeAnyway] = useState(false)
+  const [totalText, setTotalText] = useState('')
+  const [discountOpen, setDiscountOpen] = useState(false)
+  const [discountText, setDiscountText] = useState('')
+  const [reason, setReason] = useState('')
+  const [amountText, setAmountText] = useState<string | null>(null)
+  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [note, setNote] = useState('')
+  const [errors, setErrors] = useState<Record<string, string>>({})
+
+  if (cover.loading) return <LoadingBlock label="بنراجع باكدجاتها..." />
+  if (!cover.data && !chargeAnyway) {
+    return (
+      <div className="space-y-4">
+        <Notice tone="error">
+          باكدجات العميلة متحمّلتش ({cover.error}). ممكن تكون دافعة الجلسة دي مقدم — حاولي تاني قبل ما تحاسبيها.
+        </Notice>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <Button type="button" className="flex-1" onClick={cover.reload}>حاولي تاني</Button>
+          <Button type="button" variant="outline" className="flex-1" onClick={() => setChargeAnyway(true)}>
+            كملي بدفع عادي
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  const services = cover.data?.services ?? []
+  const alreadyPaid = toNumber(r.paid_amount)
+  const mine = (cover.data?.packages ?? []).filter(p =>
+    asBranch(p.branch) === branchOfReservation(r) && coversService(p, r.service_id, services))
+  const usable = mine
+    .filter(p => !packageBlocker(p, r.service_id, services, r.date))
+    // The one that lapses first is spent first.
+    .sort((a, b) => (a.expires_at ?? '9999').localeCompare(b.expires_at ?? '9999'))
+  const lapsed = usable.length === 0
+    ? mine.find(p => p.status !== 'cancelled' && sessionsLeft(p) > 0) : undefined
+
+  // A deposit is money already taken for this visit; a package can't cover it too.
+  const pkg: ClientPackage | null = alreadyPaid > 0 || choice === 'cash'
+    ? null : usable.find(p => p.id === choice) ?? usable[0] ?? null
+
+  // An old booking may carry a price agreed before sessions were closed here.
+  const listed = isPriced(r) ? toNumber(r.price_at_booking)
+    : service ? priceOf(service) : fixedPrice(services.find(s => s.id === r.service_id), services)
+  const hasList = listed > 0
+
+  const discountOn = hasList && discountOpen && !isBlank(discountText)
+  const discountValue = discountOn ? parseNumber(discountText, { label: 'الخصم' }) : null
+  const discount = discountValue?.ok ? discountValue.value : 0
+  const typedTotal = parseNumber(totalText, { label: 'إجمالي الجلسة' })
+  const total = hasList ? Math.max(0, roundMoney(listed - discount)) : typedTotal.ok ? typedTotal.value : 0
+  const remaining = Math.max(0, roundMoney(total - alreadyPaid))
+  const amount = amountText ?? (remaining > 0 ? String(remaining) : '')
+  const amountValue = isBlank(amount) ? null : parseAmount(amount, 'المبلغ المدفوع')
+  const paying = amountValue?.ok ? amountValue.value : 0
+  const left = Math.max(0, roundMoney(remaining - paying))
+
+  /** Any change to the price puts the amount back to "everything owed". */
+  const repriced = (set: (v: string) => void) => (v: string) => { set(v); setAmountText(null); setErrors({}) }
+
+  function submit() {
+    const next: Record<string, string> = {}
+    if (!performer.value) next.performer = 'اختاري مين عمل الجلسة'
+    if (!pkg) {
+      if (!hasList && !typedTotal.ok) next.total = typedTotal.error
+      if (discountValue && !discountValue.ok) next.discount = discountValue.error
+      else if (discount > listed) next.discount = `الخصم أكبر من سعر الجلسة (${formatMoney(listed)})`
+      if (discount > 0 && !reason.trim()) next.reason = 'اكتبي سبب الخصم'
+      if (alreadyPaid > total && !next.total && !next.discount) {
+        next.form = `اتدفع ${formatMoney(alreadyPaid)} وده أكبر من الإجمالي — لازم الفرق يترجّع الأول`
+      }
+      if (amountValue && !amountValue.ok) next.amount = amountValue.error
+      else if (paying > remaining) next.amount = `المبلغ أكبر من المطلوب (${formatMoney(remaining)})`
+    }
+    setErrors(next)
+    if (Object.keys(next).length > 0) return
+
+    save(async () => {
+      await closeSession({
+        reservationId: r.id,
+        total, discount, discountReason: reason,
+        packageId: pkg?.id ?? null, services,
+        payment: !pkg && paying > 0 ? { amount: paying, method, note } : null,
+        performedBy: performer.value,
+        actor: userProfile,
+      })
+      return {
+        message: pkg
+          ? `الجلسة اتحسبت من الباكدچ — فاضل ${sessionsLeft(pkg) - 1} جلسات`
+          : paying > 0
+            ? left > 0 ? `اتسجل ${formatMoney(paying)} — فاضل ${formatMoney(left)}` : 'الجلسة اتقفلت والمبلغ اتحصّل بالكامل'
+            : left > 0 ? `الجلسة اتقفلت — المطلوب ${formatMoney(left)}` : 'الجلسة اتقفلت',
+        receipt: { reservationId: r.id, show: !pkg && paying > 0 ? 'last' : 'statement' },
+      }
+    })
+  }
+
+  return (
+    <div className="space-y-5">
+      {!cover.data && <Notice tone="warn">بتحاسبيها من غير ما الباكدجات تتراجع.</Notice>}
+      {usable.length > 0 && alreadyPaid > 0 && (
+        <Notice tone="warn">
+          عندها باكدچ «{usable[0].name}» بتغطي الجلسة دي، بس مدفوع على الحجز عربون {formatMoney(alreadyPaid)} —
+          لازم المديرة ترجّعه الأول لو هتتحسب من الباكدچ.
+        </Notice>
+      )}
+      {lapsed && (
+        <Notice tone="warn">
+          عندها باكدچ «{lapsed.name}» فاضل فيها {sessionsLeft(lapsed)} جلسات، بس {packageBlocker(lapsed, r.service_id, services, r.date)}.
+        </Notice>
+      )}
+
+      {usable.length > 0 && alreadyPaid === 0 && (
+        <div className="space-y-2">
+          {usable.map(p => (
+            <ChoiceCard
+              key={p.id} active={pkg?.id === p.id} disabled={saving}
+              onClick={() => { setChoice(p.id); setErrors({}) }}
+              title={`تتحسب من الباكدچ (فاضل ${sessionsLeft(p)} جلسات)`}
+              hint={`${p.name}${p.expires_at ? ` · لحد ${formatDateShort(p.expires_at)}` : ''}${p.price > p.paid_amount ? ` · عليها ${formatMoney(roundMoney(p.price - p.paid_amount))}` : ''}`}
+            />
+          ))}
+          <ChoiceCard
+            active={!pkg} disabled={saving} title="دفع عادي" hint="الباكدچ مش هتتلمس"
+            onClick={() => { setChoice('cash'); setErrors({}) }}
+          />
+        </div>
+      )}
+
+      <PerformerField performer={performer} error={errors.performer} />
+
+      {pkg ? (
+        <Summary rows={[
+          { label: 'هتدفع دلوقتي', value: formatMoney(0), strong: true, color: C.green },
+          { label: 'هيفضل في الباكدچ', value: `${sessionsLeft(pkg) - 1} جلسات` },
+        ]} />
+      ) : (
+        <>
+          {!hasList && (
+            <Field
+              label="إجمالي الجلسة (جنيه)" required error={errors.total}
+              hint="الخدمة دي لسه مالهاش سعر — لو اتكتب في «الخدمات» هييجي جاهز المرة الجاية"
+            >
+              <MoneyInput
+                autoFocus label="إجمالي الجلسة" value={totalText} invalid={!!errors.total}
+                onChange={repriced(setTotalText)} className="text-2xl! font-bold py-4! text-center"
+              />
+            </Field>
+          )}
+
+          {hasList && !discountOpen && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => setDiscountOpen(true)}>+ خصم</Button>
+          )}
+          {hasList && discountOpen && (
+            <div className="grid grid-cols-1 sm:grid-cols-[9rem_1fr] gap-3">
+              <Field label="الخصم (جنيه)" error={errors.discount}>
+                <MoneyInput label="الخصم" value={discountText} invalid={!!errors.discount} onChange={repriced(setDiscountText)} />
+              </Field>
+              <Field label="سبب الخصم" required={discountOn} error={errors.reason}>
+                <Input
+                  value={reason} maxLength={200} invalid={!!errors.reason} aria-label="سبب الخصم"
+                  onChange={e => { setReason(e.target.value); setErrors({}) }}
+                />
+              </Field>
+            </div>
+          )}
+
+          <Field label="المبلغ المدفوع دلوقتي (جنيه)" error={errors.amount} hint="سيبيه فاضي لو هتدفع بعدين">
+            <div className="flex gap-2">
+              <MoneyInput
+                label="المبلغ المدفوع دلوقتي" value={amount} invalid={!!errors.amount}
+                onChange={v => { setAmountText(v); setErrors({}) }}
+              />
+              <Button
+                type="button" variant="outline" className="shrink-0 whitespace-nowrap"
+                onClick={() => { setAmountText(null); setErrors({}) }}
+              >
+                دفعت الكل
+              </Button>
+            </div>
+          </Field>
+          {paying > 0 && <PaymentDetails {...{ method, setMethod, note, setNote }} />}
+
+          <Summary rows={[
+            ...(hasList ? [{ label: 'سعر الجلسة', value: formatMoney(listed) }] : []),
+            ...(discount > 0 ? [{ label: 'خصم', value: `−${formatMoney(discount)}`, color: '#B45309' }] : []),
+            { label: 'الإجمالي', value: formatMoney(total), strong: true, color: C.primary },
+            ...(alreadyPaid > 0 ? [{ label: 'اتدفع قبل كده', value: formatMoney(alreadyPaid) }] : []),
+            { label: 'هتدفع دلوقتي', value: formatMoney(paying), color: C.green },
+            { label: 'هيفضل عليها', value: formatMoney(left), color: left > 0 ? '#B45309' : C.green },
+          ]} />
+        </>
+      )}
+
+      {errors.form && <Notice tone="error">{errors.form}</Notice>}
+      <Actions
+        saving={saving} onSubmit={submit} onBack={onBack} disabled={performer.loading}
+        label={pkg ? 'إنهاء الجلسة من الباكدچ' : amountValue ? 'إنهاء وتسجيل الدفع' : 'إنهاء من غير دفع'}
+      />
+    </div>
+  )
+}
+
+function PaymentDetails({ method, setMethod, note, setNote }: {
+  method: PaymentMethod
+  setMethod: (m: PaymentMethod) => void
+  note: string
+  setNote: (v: string) => void
+}) {
+  return (
+    <>
+      <MethodPicker value={method} onChange={setMethod} />
+      <Textarea
+        value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={500}
+        aria-label="ملاحظة على الدفعة" placeholder="ملاحظة على الدفعة (اختياري)"
+      />
+    </>
+  )
+}
+
+// ─── Money on a booking that isn't being closed right now ────────────────────
+
+/** The rest of a closed session, or a deposit on one that hasn't happened. */
+function CollectForm({ r, save, saving, onBack, listPrice = 0 }: PanelProps & { listPrice?: number }) {
+  const { userProfile } = useAuth()
+  const due = isPriced(r) ? dueOf(r) : null
+  const [amount, setAmount] = useState(due ? String(due) : '')
+  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [note, setNote] = useState('')
+  const [error, setError] = useState<string>()
+
+  const value = parseAmount(amount)
+  const paying = value.ok ? value.value : 0
+
+  function submit() {
+    if (!value.ok) return setError(value.error)
+    if (due !== null && value.value > due) return setError(`المبلغ أكبر من المتبقي (${formatMoney(due)})`)
+    if (due === null && listPrice > 0 && roundMoney(toNumber(r.paid_amount) + value.value) > listPrice) {
+      return setError(`العربون مينفعش يعدّي سعر الخدمة (${formatMoney(listPrice)})`)
+    }
+    save(async () => ({
+      receipt: {
+        paymentId: await createPayment({
+          reservation_id: r.id, amount: value.value, method, note, actor: userProfile,
+        }),
+      },
+      message: `اتسجل ${formatMoney(value.value)}`,
+    }))
+  }
+
+  return (
+    <div className="space-y-5">
+      <Field label={due === null ? 'العربون (جنيه)' : 'المبلغ (جنيه)'} required error={error}>
+        <MoneyInput
+          autoFocus label="المبلغ" value={amount} invalid={!!error}
+          onChange={v => { setAmount(v); setError(undefined) }}
+        />
+      </Field>
+      <PaymentDetails {...{ method, setMethod, note, setNote }} />
+      <Summary rows={due === null
+        ? [
+          { label: 'اتدفع قبل كده', value: formatMoney(r.paid_amount) },
+          { label: 'هتدفع دلوقتي', value: formatMoney(paying), strong: true, color: C.green },
+        ]
+        : [
+          { label: 'هتدفع دلوقتي', value: formatMoney(paying), strong: true, color: C.green },
+          { label: 'هيفضل عليها', value: formatMoney(Math.max(0, roundMoney(due - paying))) },
+        ]}
+      />
+      <Actions label={due === null ? 'تسجيل العربون' : 'تسجيل الدفعة'} saving={saving} onSubmit={submit} onBack={onBack} />
+    </div>
+  )
+}
+
+type Correction = 'reprice' | 'refund' | 'reopen'
+
+/** A closed session. The desk collects what's left; correcting it is a partner's call. */
+function Settled({ isPartner, onReceipt, ...panel }: PanelProps & {
+  isPartner: boolean
+  onReceipt: (saved: { message: string; receipt: ReceiptSource }) => void
+}) {
+  const { r } = panel
+  const [open, setOpen] = useState<Correction | null>(null)
+  const due = dueOf(r)
+  const paid = toNumber(r.paid_amount)
+  const back = () => setOpen(null)
+
+  return (
+    <div className="space-y-5">
+      <Summary rows={[
+        ...(r.package_name ? [{ label: 'محسوبة من باكدچ', value: r.package_name }] : []),
+        ...(toNumber(r.discount) > 0
+          ? [{ label: `خصم${r.discount_reason ? ` (${r.discount_reason})` : ''}`, value: formatMoney(r.discount) }] : []),
+        { label: 'الإجمالي', value: formatMoney(r.price_at_booking), strong: true, color: C.primary },
+        { label: 'اتدفع', value: formatMoney(paid), color: C.green },
+        { label: 'المتبقي', value: formatMoney(due), color: due > 0 ? '#B45309' : C.green },
+        ...(r.performed_by_name ? [{ label: 'عملتها', value: r.performed_by_name }] : []),
+      ]} />
+
+      {open === 'reprice' ? <RepriceForm {...panel} onBack={back} />
+        : open === 'refund' ? <RefundForm {...panel} onBack={back} />
+        : open === 'reopen' ? <ReopenForm {...panel} onBack={back} />
+        : (
+          <>
+            {due > 0
+              ? <CollectForm {...panel} />
+              : <Notice tone="ok">الجلسة دي خالصة — مفيش عليها فلوس.</Notice>}
+            <div className="flex flex-wrap gap-2 border-t pt-4" style={{ borderColor: C.primarySoft }}>
+              <Button
+                type="button" size="sm" variant="outline"
+                onClick={() => onReceipt({ message: '', receipt: { reservationId: r.id, show: paid > 0 ? 'last' : 'statement' } })}
+              >
+                🧾 إيصال
+              </Button>
+              {isPartner && (
+                <>
+                  {!r.package_id && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setOpen('reprice')}>تعديل السعر</Button>
+                  )}
+                  {paid > 0 && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setOpen('refund')}>استرداد</Button>
+                  )}
+                  <Button type="button" size="sm" variant="outline" onClick={() => setOpen('reopen')}>إعادة فتح</Button>
+                </>
+              )}
+            </div>
+            {due === 0 && (
+              <Button type="button" variant="outline" className="w-full" onClick={panel.onBack}>رجوع</Button>
+            )}
+          </>
+        )}
+    </div>
+  )
+}
+
+// ─── Partners only ───────────────────────────────────────────────────────────
+
+function RepriceForm({ r, save, saving, onBack }: PanelProps) {
+  const { userProfile } = useAuth()
+  const performer = usePerformer(r)
+  const paid = toNumber(r.paid_amount)
+  /** What it was before anything came off, so the discount stays explained. */
+  const before = roundMoney(toNumber(r.price_at_booking) + toNumber(r.discount))
+  const [text, setText] = useState(String(toNumber(r.price_at_booking)))
+  const [reason, setReason] = useState(r.discount_reason ?? '')
+  const [errors, setErrors] = useState<Record<string, string>>({})
+
+  const value = parseNumber(text, { label: 'إجمالي الجلسة' })
+  const discount = value.ok ? Math.max(0, roundMoney(before - value.value)) : 0
+
+  function submit() {
+    const next: Record<string, string> = {}
+    if (!value.ok) next.total = value.error
+    else if (value.value < paid) next.total = `اتدفع ${formatMoney(paid)} وده أكبر من الإجمالي — رجّعي الفرق الأول`
+    if (discount > 0 && !reason.trim()) next.reason = 'اكتبي سبب الخصم'
+    setErrors(next)
+    if (!value.ok || Object.keys(next).length > 0) return
+    save(async () => {
+      await closeSession({
+        reservationId: r.id, total: value.value, discount, discountReason: reason,
+        performedBy: performer.value, actor: userProfile,
+      })
+      return { message: `الإجمالي بقى ${formatMoney(value.value)}` }
+    })
+  }
+
+  return (
+    <div className="space-y-5">
+      <Field label="الإجمالي الجديد (جنيه)" required error={errors.total} hint={`قبل الخصم كان ${formatMoney(before)}`}>
+        <MoneyInput autoFocus label="الإجمالي الجديد" value={text} invalid={!!errors.total} onChange={v => { setText(v); setErrors({}) }} />
+      </Field>
+      {discount > 0 && (
+        <Field label={`سبب الخصم (${formatMoney(discount)})`} required error={errors.reason}>
+          <Input
+            value={reason} maxLength={200} invalid={!!errors.reason} aria-label="سبب الخصم"
+            onChange={e => { setReason(e.target.value); setErrors({}) }}
+          />
+        </Field>
+      )}
+      <PerformerField performer={performer} />
+      <Actions label="حفظ السعر" saving={saving} disabled={performer.loading} onSubmit={submit} onBack={onBack} />
+    </div>
+  )
+}
+
+function RefundForm({ r, save, saving, onBack }: PanelProps) {
+  const { userProfile } = useAuth()
+  const paid = toNumber(r.paid_amount)
+  const [amount, setAmount] = useState('')
+  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [reason, setReason] = useState('')
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const value = parseAmount(amount, 'مبلغ الاسترداد')
+
+  function submit() {
+    const next: Record<string, string> = {}
+    if (!value.ok) next.amount = value.error
+    else if (value.value > paid) next.amount = `مينفعش ترجّعي أكتر من اللي اتدفع (${formatMoney(paid)})`
+    if (reason.trim().length < 3) next.reason = 'اكتبي سبب الاسترداد'
+    setErrors(next)
+    if (!value.ok || Object.keys(next).length > 0) return
+    save(async () => {
+      await refundReservation({
+        reservationId: r.id, amount: value.value, method, reason, actor: userProfile,
+      })
+      return {
+        message: `اترجّع ${formatMoney(value.value)}`,
+        receipt: { reservationId: r.id, show: 'last' },
+      }
+    })
+  }
+
+  return (
+    <div className="space-y-5">
+      <Notice tone="warn">
+        الاسترداد مينفعش يتمسح بعد كده.
+        {isPriced(r) && ' إجمالي الجلسة هينزل بنفس المبلغ، فمش هيظهر عليها كدين.'}
+      </Notice>
+      <Field label="المبلغ اللي هيرجع (جنيه)" required error={errors.amount} hint={`اتدفع ${formatMoney(paid)}`}>
+        <MoneyInput autoFocus label="مبلغ الاسترداد" value={amount} invalid={!!errors.amount} onChange={v => { setAmount(v); setErrors({}) }} />
+      </Field>
+      <MethodPicker value={method} onChange={setMethod} />
+      <ReasonField label="سبب الاسترداد" value={reason} error={errors.reason} onChange={v => { setReason(v); setErrors({}) }} />
+      <Actions danger label={value.ok ? `ترجيع ${formatMoney(value.value)}` : 'ترجيع'} saving={saving} onSubmit={submit} onBack={onBack} />
+    </div>
+  )
+}
+
+function ReopenForm({ r, save, saving, onBack }: PanelProps) {
+  const { userProfile } = useAuth()
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState<string>()
+  const paid = toNumber(r.paid_amount)
+
+  function submit() {
+    if (reason.trim().length < 3) return setError('اكتبي سبب إعادة فتح الجلسة')
+    save(async () => {
+      await reopenSession(r.id, reason, userProfile)
+      return { message: 'الجلسة اتفتحت تاني' }
+    })
+  }
+
+  return (
+    <div className="space-y-5">
+      <Notice tone="warn">
+        السعر هيتشال والجلسة هترجع «مؤكدة».
+        {r.package_id && ' والجلسة هترجع لرصيد الباكدچ.'}
+        {paid > 0 && ` الـ ${formatMoney(paid)} المدفوعين هيفضلوا عليها كعربون.`}
+      </Notice>
+      <ReasonField label="السبب" value={reason} error={error} onChange={v => { setReason(v); setError(undefined) }} />
+      <Actions danger label="إعادة فتح الجلسة" saving={saving} onSubmit={submit} onBack={onBack} />
+    </div>
+  )
+}
+
+function ReasonField({ label, value, error, onChange }: {
+  label: string
+  value: string
+  error?: string
+  onChange: (v: string) => void
+}) {
+  return (
+    <Field label={label} required error={error}>
+      <Textarea
+        value={value} onChange={e => onChange(e.target.value)} rows={2} maxLength={200}
+        invalid={!!error} aria-label={label}
+      />
+    </Field>
   )
 }

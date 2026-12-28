@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../context/AuthContext'
+import { useInternalScreen } from '../../context/LangContext'
 import { signOut } from '../../services/auth'
 import { useConfirm } from '../ui/ConfirmDialog'
 import MuiProvider from '../../theme/mui'
@@ -11,11 +12,22 @@ export interface NavItem {
   to: string
   label: string
   icon: string
+  /** Starts a titled section in the sidebar when it differs from the one above. */
+  group?: string
 }
 
 interface Props {
   roleLabel: string
   links: NavItem[]
+}
+
+function watchConnection(notify: () => void) {
+  window.addEventListener('online', notify)
+  window.addEventListener('offline', notify)
+  return () => {
+    window.removeEventListener('online', notify)
+    window.removeEventListener('offline', notify)
+  }
 }
 
 /**
@@ -24,10 +36,12 @@ interface Props {
  * for the first four links so the common actions stay one tap away.
  */
 export default function AppShell({ roleLabel, links }: Props) {
+  useInternalScreen()
   const { userProfile } = useAuth()
   const navigate = useNavigate()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const { confirm, dialog } = useConfirm()
+  const online = useSyncExternalStore(watchConnection, () => navigator.onLine)
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -70,9 +84,12 @@ export default function AppShell({ roleLabel, links }: Props) {
   /** `onNavigate` lets the drawer close itself the moment a link is tapped. */
   const navFor = (onNavigate?: () => void) => (
     <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-      {links.map(link => (
+      {links.map((link, i) => (
+        <Fragment key={link.to}>
+        {link.group && link.group !== links[i - 1]?.group && (
+          <p className="px-3 pt-4 pb-1 text-xs font-semibold text-gray-400">{link.group}</p>
+        )}
         <NavLink
-          key={link.to}
           to={link.to}
           onClick={onNavigate}
           className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
@@ -80,6 +97,7 @@ export default function AppShell({ roleLabel, links }: Props) {
           <span aria-hidden>{link.icon}</span>
           <span>{link.label}</span>
         </NavLink>
+        </Fragment>
       ))}
     </nav>
   )
@@ -154,6 +172,11 @@ export default function AppShell({ roleLabel, links }: Props) {
             <span className="text-xs text-gray-400 truncate max-w-[35%]">{userProfile?.name}</span>
           </header>
 
+          {!online && (
+            <p role="alert" className="px-4 py-2 text-sm text-center" style={{ backgroundColor: '#FEF3C7', color: '#92400E' }}>
+              مفيش إنترنت — اللي على الشاشة ممكن يكون قديم، ومتسجليش حاجة لحد ما يرجع.
+            </p>
+          )}
           <main className={`flex-1 min-w-0 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8 ${bottomLinks.length > 1 ? 'pb-24 lg:pb-8' : ''}`}>
             <Outlet />
           </main>

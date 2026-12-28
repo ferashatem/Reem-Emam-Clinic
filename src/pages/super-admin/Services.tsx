@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import toast from 'react-hot-toast'
-import { getServices, createService, updateService, softDeleteService, setServiceActive } from '../../services/firestore'
+import { getServices } from '../../services/firestore'
+import {
+  deleteService, isInUse, MIN_SESSION_MINUTES, ownPrice, saveService, serviceUsage,
+  setServiceVisible, usageText,
+} from '../../services/catalogue'
+import type { ServiceUsage } from '../../services/catalogue'
+import { useAuth } from '../../context/AuthContext'
+import { amountRule, nameRule, numberRule } from '../../components/ops/rules'
 import { useLoader, messageFor } from '../../hooks/useLoader'
 import { useConfirm } from '../../components/ui/ConfirmDialog'
 import Modal from '../../components/ui/Modal'
@@ -18,8 +25,9 @@ import VisibilityRounded from '@mui/icons-material/VisibilityRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
 import { Field, Input, Textarea, Button } from '../../components/ui/Form'
 import { formatMoney, toNumber } from '../../utils/formatters'
-import { groupServices, sessionMinutes, fixedPrice } from '../../utils/services'
+import { groupServices, sessionMinutes } from '../../utils/services'
 import { BRANCHES, BRANCH_INFO, DEFAULT_BRANCH, branchOf } from '../../utils/branches'
+import { BranchPill } from '../../components/ui/Pills'
 import { SLOT_MINUTES } from '../../utils/slots'
 import { C } from '../../theme'
 import type { Branch, Service } from '../../types'
@@ -28,26 +36,27 @@ interface ServiceForm {
   name: string
   description: string
   duration_minutes: string
+  price: string
+  /** Which line sells it. Only asked for on a main service — a type inherits. */
+  branch: Branch
 }
 
 /** The lengths a session actually runs to — an hour holds 60 minutes of them. */
 const durationChoices = [15, 20, 30, 45, 60]
 
 /**
- * What a service costs, when it has a stored price at all. Prices aren't typed
- * here any more — the session's total is agreed and entered when it's closed —
- * so this only reports what older services still carry.
+ * What one session of this service costs. It's what the closing sheet opens the
+ * total on; a service with none set is priced by hand when its session ends.
  */
 function priceOf(s: Service) {
-  const perPulse = toNumber(s.price_per_pulse)
-  if (perPulse > 0) return { value: formatMoney(perPulse), note: 'للنبضة الواحدة', perPulse, priced: true }
-  if (toNumber(s.price) > 0) return { value: formatMoney(s.price), note: 'سعر ثابت', perPulse: 0, priced: true }
-  return { value: '', note: '', perPulse: 0, priced: false }
+  const price = toNumber(s.price)
+  return price > 0
+    ? { value: formatMoney(price), priced: true }
+    : { value: '', priced: false }
 }
 
 /** How many of these sessions the clinic can stack inside one hour. */
-function perHour(s: Service) {
-  const minutes = toNumber(s.duration_minutes) || SLOT_MINUTES
+function perHour(minutes: number) {
   const n = Math.floor(SLOT_MINUTES / minutes)
   return n > 1 ? `${n} جلسات في الساعة` : 'جلسة واحدة في الساعة'
 }
@@ -57,26 +66,21 @@ export default function Services() {
   const services = data ?? []
   const groups = groupServices(services)
   const optionCount = services.length - groups.length
-  /** The catalogue split the way the place is: one list per line. */
-  const byBranch = BRANCHES
-    .map(branch => ({
-      branch,
-      groups: groups.filter(g => branchOf(g.service, services) === branch),
-    }))
-    // A line with nothing in it yet stays off the screen until it has a service.
-    .filter(b => b.groups.length > 0)
   const { confirm, dialog } = useConfirm()
+  const { userProfile } = useAuth()
+  const [busyId, setBusyId] = useState<string | null>(null)
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Service | null>(null)
   /** Set when the doc being saved is a variant inside this service. */
   const [parent, setParent] = useState<Service | null>(null)
   const [saving, setSaving] = useState(false)
-  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm<ServiceForm>()
-  const watchedDuration = watch('duration_minutes')
-  const watchedBranch = watch('branch')
+  const { register, handleSubmit, reset, setValue, control, formState: { errors } } = useForm<ServiceForm>()
+  const [watchedDuration, watchedBranch] = useWatch({ control, name: ['duration_minutes', 'branch'] })
 
-  const blank: ServiceForm = { name: '', description: '', duration_minutes: '' }
+  const blank: ServiceForm = {
+    name: '', description: '', duration_minutes: '', price: '', branch: DEFAULT_BRANCH,
+  }
 
   function openCreate() {
     setEditTarget(null)
@@ -101,6 +105,8 @@ export default function Services() {
       name: s.name ?? '',
       description: s.description ?? '',
       duration_minutes: toNumber(s.duration_minutes) > 0 ? String(s.duration_minutes) : '',
+      price: toNumber(s.price) > 0 ? String(toNumber(s.price)) : '',
+      branch: branchOf(s, services),
     })
     setModalOpen(true)
   }
@@ -108,67 +114,61 @@ export default function Services() {
   async function onSubmit(values: ServiceForm) {
     setSaving(true)
     try {
-      // Names and a session length. Editing leaves whatever price an older
-      // service still carries untouched — it's what the session sheet uses to
-      // work the total out — while anything new starts without one.
-      const payload: Record<string, unknown> = {
-        name: values.name.trim(),
-        parent_id: parent?.id ?? null,
-        description: values.description?.trim() ?? '',
-        // 0 = a type falling back to its service's length, or an hour for a
-        // service that never got one.
-        duration_minutes: Math.min(toNumber(values.duration_minutes), SLOT_MINUTES),
-      }
-      if (!editTarget) {
-        payload.price = null
-        payload.price_per_pulse = null
-      }
-      if (editTarget) {
-        await updateService(editTarget.id, payload)
-        toast.success(parent ? 'تم تعديل النوع' : 'تم تعديل الخدمة')
-      } else {
-        await createService(payload)
-        toast.success(parent ? 'تم إضافة النوع' : 'تم إضافة الخدمة')
-      }
+      await saveService(editTarget?.id ?? null, { ...values, parent_id: parent?.id ?? null }, userProfile)
+      toast.success(`تم ${editTarget ? 'تعديل' : 'إضافة'} ${parent ? 'النوع' : 'الخدمة'}`)
       setModalOpen(false)
       reload()
     } catch (err) {
-      toast.error(messageFor(err))
+      toast.error(messageFor(err), { duration: 5000 })
     } finally {
       setSaving(false)
     }
   }
 
   async function handleToggleActive(s: Service, options: Service[]) {
+    setBusyId(s.id)
     try {
-      await setServiceActive(s.id, !s.is_active)
-      toast.success(
-        s.is_active
-          ? `تم إخفاء الخدمة${options.length ? ' وأنواعها' : ''}`
-          : `تم تفعيل الخدمة${options.length ? ' وأنواعها' : ''}`
-      )
+      await setServiceVisible(s.id, !s.is_active, userProfile)
+      toast.success(`تم ${s.is_active ? 'إخفاء' : 'تفعيل'} الخدمة${options.length ? ' وأنواعها' : ''}`)
       reload()
     } catch (err) {
       toast.error(messageFor(err))
+    } finally {
+      setBusyId(null)
     }
   }
 
   async function handleDelete(s: Service, options: Service[]) {
-    const ok = await confirm({
-      title: s.parent_id ? 'مسح النوع' : 'مسح الخدمة',
-      message: options.length
-        ? `هتمسحي خدمة "${s.name}" و${options.length} نوع جواها؟ الحجوزات القديمة هتفضل زي ما هي.`
-        : `هتمسحي "${s.name}"؟ الحجوزات القديمة هتفضل زي ما هي.`,
-      confirmLabel: 'مسح',
-      danger: true,
-    })
-    if (!ok) return
+    setBusyId(s.id)
     try {
-      await softDeleteService(s.id)
+      const use: ServiceUsage = await serviceUsage(s.id)
+      const used = isInUse(use)
+      const ok = await confirm({
+        title: used ? 'الخدمة دي لسه مستخدمة' : s.parent_id ? 'مسح النوع' : 'مسح الخدمة',
+        message: (
+          <>
+            {used && (
+              <p className="mb-2 font-semibold" style={{ color: C.red }}>
+                «{s.name}» مستخدمة في: {usageText(use)}. لو مسحتيها مش هتظهر في أي حجز جديد.
+              </p>
+            )}
+            <p>
+              هتمسحي «{s.name}»{options.length > 0 && ` و${options.length} نوع جواها`}؟
+              {' '}الحجوزات والباكدجات المسجلة هتفضل زي ما هي.
+            </p>
+          </>
+        ),
+        confirmLabel: used ? 'امسحيها برضه' : 'مسح',
+        danger: true,
+      })
+      if (!ok) return
+      await deleteService(s.id, use, userProfile)
       toast.success('تم المسح')
       reload()
     } catch (err) {
-      toast.error(messageFor(err))
+      toast.error(messageFor(err), { duration: 6000 })
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -196,6 +196,7 @@ export default function Services() {
             {parent && <span style={{ color: C.primarySoft }}>↳ </span>}
             {s.name}
           </p>
+          {!parent && <BranchPill branch={branchOf(s, services)} className="mt-1" />}
           {s.description && (
             <p className="text-xs text-gray-400 line-clamp-1">{s.description}</p>
           )}
@@ -209,7 +210,7 @@ export default function Services() {
       render: ({ service: s }) => (
         <span className="whitespace-nowrap">
           <span style={{ color: C.primary, fontWeight: 600 }}>{sessionMinutes(s, services)} دقيقة</span>
-          <span className="text-xs text-gray-400"> · {perHour(s)}</span>
+          <span className="text-xs text-gray-400"> · {perHour(sessionMinutes(s, services))}</span>
         </span>
       ),
     },
@@ -219,7 +220,7 @@ export default function Services() {
       width: 170,
       hideBelow: 'md',
       render: ({ service: s, parent }) => {
-        if (parent) return <span className="text-xs text-gray-400">سعر الخدمة</span>
+        if (parent && ownPrice(s) === 0) return <span className="text-xs text-gray-400">سعر الخدمة</span>
         const price = priceOf(s)
         return price.priced
           ? (
@@ -273,11 +274,11 @@ export default function Services() {
             danger: true,
           },
         ]
-        return <RowMenu actions={actions} />
+        return <RowMenu actions={actions} disabled={busyId === s.id} />
       },
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  ], [groups, services])
+  ], [groups, services, busyId, userProfile])
 
   const addButton = <Button className="w-full sm:w-auto" onClick={openCreate}>+ إضافة خدمة</Button>
 
@@ -291,118 +292,27 @@ export default function Services() {
 
       {error ? (
         <ErrorState message={error} onRetry={reload} />
-      ) : groups.length === 0 ? (
-        <EmptyState icon="✨" title="مفيش خدمات لسه" description="ضيفي أول خدمة عشان تظهر في الحجز وفي الموقع" action={addButton} />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {groups.map(({ service: s, options }) => {
-            const price = priceOf(s)
-            return (
-              <div key={s.id} className="bg-white rounded-2xl p-5 shadow-sm border flex flex-col" style={{ borderColor: C.primarySoft }}>
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <h3 className="font-semibold text-base" style={{ color: C.text }}>{s.name}</h3>
-                  <span className={`text-xs px-2 py-1 rounded-full shrink-0 ${s.is_active ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                    {s.is_active ? 'مفعّلة' : 'مخفية'}
-                  </span>
-                </div>
-
-                {/* The length decides how many clients share an hour — it belongs
-                    next to the name, not buried in the form. */}
-                <p className="text-xs mb-3 tabular-nums" style={{ color: C.primary }}>
-                  ⏱ {sessionMinutes(s, services)} دقيقة · {perHour(s)}
-                </p>
-
-                {s.description && <p className="text-sm text-gray-500 mb-4 line-clamp-2">{s.description}</p>}
-
-                <div className="mt-auto" />
-
-                {/* Only services from before the prices came out of this screen
-                    still have one; the rest are priced when the session ends. */}
-                <div
-                  className="rounded-xl px-3 py-2 mb-4 text-xs tabular-nums"
-                  style={{ backgroundColor: C.bg, color: price.priced ? C.primary : '#9CA3AF' }}
-                >
-                  {price.priced
-                    ? `${price.value} · ${price.note}${price.perPulse > 0 ? ` — مثال: ٥٠٠ نبضة = ${formatMoney(price.perPulse * 500)}` : ''}`
-                    : 'السعر بيتحدد وقت إنهاء الجلسة'}
-                </div>
-
-                {/* The types are a choice of what gets used, not of what it
-                    costs — so they're names, and the price above covers them. */}
-                {options.length > 0 && (
-                  <div className="mb-4">
-                    <p className="text-xs mb-2" style={{ color: C.primary }}>
-                      الأنواع اللي جواها ({options.length})
-                    </p>
-                    <div className="space-y-2">
-                      {options.map(o => (
-                        <div
-                          key={o.id}
-                          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2"
-                          style={{ backgroundColor: C.bg }}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold truncate" style={{ color: C.text }}>{o.name}</p>
-                            <p className="text-xs text-gray-400 truncate tabular-nums">
-                              {sessionMinutes(o, services)} دقيقة
-                              {o.description ? ` · ${o.description}` : ''}
-                            </p>
-                          </div>
-                          <div className="flex gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => openEdit(o)}
-                              className="text-xs px-2 py-1 rounded-lg"
-                              style={{ color: C.primary }}
-                            >
-                              تعديل
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(o, [])}
-                              className="text-xs px-2 py-1 rounded-lg"
-                              style={{ color: C.red }}
-                            >
-                              مسح
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <Button
-                  size="sm" variant="outline" className="w-full mb-2"
-                  onClick={() => openAddOption(s)}
-                  style={{ borderColor: C.primarySoft, color: C.primary }}
-                >
-                  + إضافة نوع جوه {s.name}
-                </Button>
-
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1" onClick={() => openEdit(s)}>تعديل</Button>
-                  <Button
-                    size="sm" variant="outline" className="flex-1"
-                    onClick={() => handleToggleActive(s, options)}
-                    style={s.is_active
-                      ? { borderColor: '#FED7AA', color: '#C2410C' }
-                      : { borderColor: '#BBF7D0', color: '#15803D' }}
-                  >
-                    {s.is_active ? 'إخفاء' : 'تفعيل'}
-                  </Button>
-                  <Button
-                    size="sm" variant="outline"
-                    onClick={() => handleDelete(s, options)}
-                    style={{ borderColor: '#FECACA', color: C.red }}
-                  >
-                    مسح
-                  </Button>
-                </div>
-              </div>
-            )
+        <DataTable
+          columns={columns}
+          rows={rows}
+          getRowId={r => r.service.id}
+          loading={loading}
+          paginated={false}
+          rowSx={r => ({
+            ...(r.service.is_active ? null : { opacity: 0.6 }),
+            // A type belongs to the service above it, so it sits back from it
+            ...(r.parent ? { backgroundColor: 'rgba(139,58,82,0.02)' } : null),
           })}
-        </div>
+          empty={
+            <EmptyState
+              icon="✨"
+              title="مفيش خدمات لسه"
+              description="ضيفي أول خدمة عشان تظهر في الحجز وفي الموقع"
+              action={addButton}
+            />
+          }
+        />
       )}
 
       <Modal
@@ -454,7 +364,7 @@ export default function Services() {
 
           <Field label={parent ? 'اسم النوع' : 'اسم الخدمة'} required error={errors.name?.message}>
             <Input
-              {...register('name', { required: parent ? 'اكتبي اسم النوع' : 'اكتبي اسم الخدمة' })}
+              {...register('name', { validate: nameRule(parent ? 'اكتبي اسم النوع' : 'اكتبي اسم الخدمة') })}
               invalid={!!errors.name}
               placeholder={parent ? 'مثال: جهاز كانديلا' : 'مثال: ليزر'}
             />
@@ -464,9 +374,26 @@ export default function Services() {
             <Textarea {...register('description')} rows={2} placeholder="بيظهر للعملاء في الموقع" />
           </Field>
 
-          {/* No price here: the session's total is agreed with the client and
-              written down when the session is closed. The length, though, is
-              what decides whether another client still fits in the same hour. */}
+          {/* The price lives on the service, not on the types inside it. It's
+              a default, not a commitment: the closing sheet opens on it and
+              whoever closes the session can still change the figure. */}
+          {(!parent || (editTarget && ownPrice(editTarget) > 0)) && (
+            <Field
+              label={parent ? 'سعر خاص بالنوع ده (جنيه)' : 'سعر الجلسة (جنيه)'}
+              error={errors.price?.message}
+              hint={parent
+                ? 'امسحيه عشان النوع ياخد سعر الخدمة اللي فوقه'
+                : 'بيظهر جاهز وقت إنهاء الجلسة — سيبيه فاضي لو السعر بيختلف كل مرة'}
+            >
+              <Input
+                {...register('price', { validate: amountRule('السعر', true) })}
+                invalid={!!errors.price}
+                inputMode="decimal" dir="ltr"
+                placeholder="مثال: 500"
+              />
+            </Field>
+          )}
+
           <Field
             label="مدة الجلسة (دقيقة)"
             error={errors.duration_minutes?.message}
@@ -492,16 +419,12 @@ export default function Services() {
               </div>
               <Input
                 {...register('duration_minutes', {
-                  validate: v => {
-                    if (!v) return true
-                    const n = toNumber(v)
-                    if (n <= 0) return 'المدة لازم تكون أكبر من صفر'
-                    if (n > SLOT_MINUTES) return `أطول مدة للجلسة ${SLOT_MINUTES} دقيقة`
-                    return true
-                  },
+                  validate: numberRule('مدة الجلسة', {
+                    min: MIN_SESSION_MINUTES, max: SLOT_MINUTES, integer: true, optional: true,
+                  }),
                 })}
                 invalid={!!errors.duration_minutes}
-                type="number" inputMode="numeric" min={0} max={SLOT_MINUTES} dir="ltr"
+                inputMode="numeric" dir="ltr"
                 placeholder={parent ? `مدة الخدمة (${sessionMinutes(parent, services)} دقيقة)` : '60'}
               />
             </div>

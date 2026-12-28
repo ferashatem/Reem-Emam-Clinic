@@ -19,6 +19,7 @@ export interface Column<T> {
   render: (row: T) => ReactNode
   /** Return a string or number to make the column sortable. */
   sortValue?: (row: T) => string | number
+  /** Where the text sits on screen. */
   align?: 'right' | 'left' | 'center'
   width?: number | string
   /** Drop the column on narrow screens so the important ones stay readable. */
@@ -55,6 +56,12 @@ interface Props<T> {
    */
   header?: ReactNode
 }
+
+/**
+ * Set inline: the right-to-left style plugin swaps `right` for `left` in `sx`,
+ * and a logical `start` would send a left-to-right phone number the other way.
+ */
+const alignOf = (col: { align?: 'right' | 'left' | 'center' }) => ({ textAlign: col.align ?? 'right' })
 
 const hideAt = {
   sm: { display: { xs: 'none', sm: 'table-cell' } },
@@ -136,7 +143,7 @@ export default function DataTable<T>({
               {columns.map(col => (
                 <TableCell
                   key={col.id}
-                  align={col.align ?? 'right'}
+                  style={alignOf(col)}
                   sx={{ width: col.width, ...(col.hideBelow ? hideAt[col.hideBelow] : null) }}
                   sortDirection={sort?.id === col.id ? sort.dir : false}
                 >
@@ -193,7 +200,7 @@ export default function DataTable<T>({
                   {columns.map(col => (
                     <TableCell
                       key={col.id}
-                      align={col.align ?? 'right'}
+                      style={alignOf(col)}
                       sx={{ py: 1.25, ...(col.hideBelow ? hideAt[col.hideBelow] : null) }}
                     >
                       {col.render(row)}

@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
-import { createReservation } from '../services/firestore'
+import { requestBooking } from '../services/booking'
+import { getPublicSettings } from '../services/settings'
 import { getSlotUsage } from '../services/availability'
-import { normalizePhone, validateEgyptianPhone } from '../utils/validators'
 import { formatTime, todayISO } from '../utils/formatters'
 import { CLINIC_SLOTS, fitsInSlot, isSlotPast, slotOf } from '../utils/slots'
 import { messageFor } from '../hooks/useLoader'
-import { sessionMinutes, fixedPrice } from '../utils/services'
+import { sessionMinutes } from '../utils/services'
 import { BRANCH_INFO, branchOf } from '../utils/branches'
+import {
+  HONEYPOT_STYLE, maxPublicDate, publicDateProblem, publicNameProblem, publicPhoneProblem, usePublicSettings,
+} from './desk/publicBooking'
 import type { Service } from '../types'
 
 interface Props {
@@ -28,6 +31,13 @@ interface FormState {
 
 const empty: FormState = { name: '', phone: '', option: '', date: '', time: '', notes: '' }
 
+const DATE_ERRORS = {
+  missing: 'اختاري التاريخ',
+  past: 'التاريخ لازم يكون النهاردة أو بعده',
+  far: 'الحجز متاح لحد ٦ شهور قدام',
+  closed: 'العيادة إجازة في اليوم ده — اختاري يوم تاني',
+} as const
+
 /**
  * Public booking request — no account, no OTP, no login.
  * Writes a `pending` reservation with the visitor's name and phone but no
@@ -39,6 +49,13 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({})
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState(false)
+  const [website, setWebsite] = useState('')
+  const publicSettings = usePublicSettings()
+  /** Switched off after the page loaded — learned when she pressed send. */
+  const [turnedOff, setTurnedOff] = useState(false)
+  const bookingOff = turnedOff || publicSettings?.booking_enabled === false
+  /** State lands a render late; two quick taps would both get through on it. */
+  const busy = useRef(false)
   /** Minutes already committed in each hour of the chosen day. */
   const [usage, setUsage] = useState<Record<string, number>>({})
   const [checking, setChecking] = useState(false)
@@ -66,8 +83,6 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
   const chosenService = options.find(o => o.id === form.option) ?? service
   const catalogue = service ? [service, ...options] : options
   const minutes = sessionMinutes(chosenService, catalogue)
-  /** What she's being quoted for the choice she's made so far. 0 = nothing fixed. */
-  const price = fixedPrice(chosenService, catalogue)
 
   // An hour holds 60 minutes. A half-hour session sitting in it leaves room for
   // a shorter one, so what counts as "taken" depends on what she picked.
@@ -85,7 +100,8 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
   )
 
   const freeCount = slots.filter(s => !s.taken && !s.past).length
-  const dayFull = !!form.date && !checking && freeCount === 0
+  const dayClosed = !!form.date && publicDateProblem(form.date, publicSettings) === 'closed'
+  const dayFull = !!form.date && !checking && !dayClosed && freeCount === 0
 
   // The day can fill up while she is filling the form, and a longer type can
   // shut an hour that was open when she picked it. Rather than quietly keeping
@@ -111,69 +127,61 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
 
   function validate(): boolean {
     const next: Partial<Record<keyof FormState, string>> = {}
-    if (form.name.trim().length < 2) next.name = 'من فضلك اكتبي اسمك'
-    if (!form.phone.trim()) next.phone = 'من فضلك اكتبي رقم تليفونك'
-    else if (!validateEgyptianPhone(form.phone)) next.phone = 'رقم التليفون مش صحيح'
+    const nameProblem = publicNameProblem(form.name)
+    if (nameProblem) next.name = nameProblem === 'long' ? 'الاسم طويل — اختصريه من فضلك' : 'من فضلك اكتبي اسمك'
+    const phoneProblem = publicPhoneProblem(form.phone)
+    if (phoneProblem) next.phone = phoneProblem === 'missing' ? 'من فضلك اكتبي رقم تليفونك' : 'رقم التليفون مش صحيح'
     if (options.length > 0 && !form.option) next.option = 'اختاري النوع'
-    if (!form.date) next.date = 'اختاري التاريخ'
-    else if (form.date < todayISO()) next.date = 'التاريخ لازم يكون النهاردة أو بعده'
-    if (!time) next.time = 'اختاري الوقت'
+    const dateProblem = publicDateProblem(form.date, publicSettings)
+    if (dateProblem) next.date = DATE_ERRORS[dateProblem]
+    else if (!time) next.time = 'اختاري الوقت'
     setErrors(next)
     return Object.keys(next).length === 0
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (loading) return
-    if (!validate()) return
+    if (busy.current || !validate()) return
 
-    // Someone may have claimed the rest of this hour while she filled the form.
-    const fresh = await getSlotUsage(form.date, branch).catch(() => usage)
-    if (!fitsInSlot(fresh[slotOf(time)] ?? 0, minutes)) {
-      setUsage(fresh)
-      setForm(f => ({ ...f, time: '' }))
-      setErrors(e => ({ ...e, time: 'المعاد ده اتحجز للتو — اختاري معاد تاني' }))
-      return
-    }
-
-    // The booking lands on the type she picked; without types, on the service.
-    const chosen = options.find(o => o.id === form.option) ?? service
-
+    busy.current = true
     setLoading(true)
     try {
-      await createReservation({
-        // No account yet — the assistant links this to a patient file on confirm
-        client_id: null,
-        // The room she'll sit in, and the books this session belongs to.
-        branch,
-        client_name: form.name.trim(),
-        client_phone: normalizePhone(form.phone),
-        service_id: chosen?.id ?? null,
-        // What the hour has to keep free for her.
-        duration_minutes: minutes,
-        // «ليزر — كانديلا»: every screen reads this one field, so both levels
-        // have to arrive already joined.
-        service_name: chosen
-          ? (chosen.id === service?.id ? chosen.name : `${service?.name} — ${chosen.name}`)
-          : null,
-        // Priced after the session
-        price_at_booking: 0,
-        priced_at: null,
-        paid_amount: 0,
-        payment_status: 'unpaid',
-        date: form.date,
-        time,
-        notes: form.notes.trim(),
-        status: 'pending',
-        booked_by: 'client',
-        admin_id: null,
-      })
+      // Only a script fills this one in. It gets a thank-you and nothing else.
+      if (!website) {
+        // The clinic may have closed the day, or booking altogether, meanwhile.
+        const now = await getPublicSettings().catch(() => publicSettings)
+        if (now?.booking_enabled === false) return setTurnedOff(true)
+        if (publicDateProblem(form.date, now) === 'closed') return setErrors({ date: DATE_ERRORS.closed })
+        if (await hourGone()) return
+
+        await requestBooking({
+          name: form.name,
+          phone: form.phone,
+          // The type she picked; without types, the service itself.
+          serviceId: chosenService?.id ?? '',
+          date: form.date,
+          time,
+          notes: form.notes,
+          services: catalogue,
+        })
+      }
       setDone(true)
     } catch (err) {
-      toast.error(messageFor(err))
+      if (!await hourGone()) toast.error(messageFor(err))
     } finally {
+      busy.current = false
       setLoading(false)
     }
+  }
+
+  /** Someone may have claimed the rest of this hour while she filled the form. */
+  async function hourGone(): Promise<boolean> {
+    const fresh = await getSlotUsage(form.date, branch).catch(() => null)
+    if (!fresh || fitsInSlot(fresh[slotOf(time)] ?? 0, minutes)) return false
+    setUsage(fresh)
+    setForm(f => ({ ...f, time: '' }))
+    setErrors({ time: 'المعاد ده اتحجز للتو — اختاري معاد تاني' })
+    return true
   }
 
   const inputStyle: React.CSSProperties = {
@@ -226,10 +234,10 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
     borderRadius: '12px',
     fontSize: '0.8rem',
     lineHeight: 1.7,
-    border: `1px solid ${dayFull ? 'rgba(160,42,62,0.4)' : '#F2C4CE'}`,
-    background: dayFull ? 'rgba(160,42,62,0.08)' : 'rgba(242,196,206,0.18)',
-    color: dayFull ? '#8B3A52' : '#785060',
-    fontWeight: dayFull ? 600 : 400,
+    border: `1px solid ${dayFull || dayClosed ? 'rgba(160,42,62,0.4)' : '#F2C4CE'}`,
+    background: dayFull || dayClosed ? 'rgba(160,42,62,0.08)' : 'rgba(242,196,206,0.18)',
+    color: dayFull || dayClosed ? '#8B3A52' : '#785060',
+    fontWeight: dayFull || dayClosed ? 600 : 400,
   }
 
   const fieldBorder = (key: keyof FormState) => ({
@@ -274,13 +282,6 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                 </span>
                 {' · '}
                 {service.name}
-                {/* The quote follows her choice: the service's price until she
-                    picks a type, then that type's. */}
-                {price > 0 && (
-                  <strong style={{ color: '#8B3A52' }}>
-                    {' · '}{Math.round(price).toLocaleString('ar-EG')} جنيه
-                  </strong>
-                )}
               </p>
             )}
           </div>
@@ -293,7 +294,14 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
           </button>
         </div>
 
-        {done ? (
+        {bookingOff && !done ? (
+          <div style={{ textAlign: 'center', padding: '1rem 0 0.5rem' }} role="status">
+            <p style={{ color: '#2C1A1D', fontWeight: 600, marginBottom: '0.5rem' }}>الحجز من الموقع متوقف دلوقتي</p>
+            <p style={{ color: '#785060', fontSize: '0.9rem', lineHeight: 1.7 }}>
+              كلمينا على <a href="tel:+201019191995" dir="ltr" style={{ color: '#8B3A52', fontWeight: 700 }}>+201019191995</a> وهنحجزلك بنفسنا.
+            </p>
+          </div>
+        ) : done ? (
           <div style={{ textAlign: 'center', padding: '1rem 0 0.5rem' }}>
             <div style={{ fontSize: '3rem', marginBottom: '0.75rem' }}>✅</div>
             <p style={{ color: '#2C1A1D', fontWeight: 600, marginBottom: '0.5rem' }}>
@@ -308,13 +316,22 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
             </button>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }} noValidate>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative' }} noValidate>
+            <div style={HONEYPOT_STYLE} aria-hidden>
+              <label htmlFor="pb-website">Website</label>
+              <input
+                id="pb-website" name="website" type="text" tabIndex={-1} autoComplete="off"
+                value={website} onChange={e => setWebsite(e.target.value)}
+              />
+            </div>
             <div>
               <label style={labelStyle} htmlFor="pb-name">الاسم</label>
               <input
                 id="pb-name"
                 style={fieldBorder('name')}
                 placeholder="اسمك الكامل"
+                autoComplete="name"
+                maxLength={80}
                 value={form.name}
                 onChange={e => set('name', e.target.value)}
               />
@@ -329,6 +346,8 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                 placeholder="01xxxxxxxxx"
                 type="tel"
                 inputMode="tel"
+                autoComplete="tel"
+                maxLength={20}
                 value={form.phone}
                 onChange={e => set('phone', e.target.value)}
               />
@@ -347,14 +366,7 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                   onChange={e => set('option', e.target.value)}
                 >
                   <option value="">اختاري النوع</option>
-                  {options.map(o => {
-                    const p = fixedPrice(o, catalogue)
-                    return (
-                      <option key={o.id} value={o.id}>
-                        {o.name}{p > 0 ? ` — ${Math.round(p).toLocaleString('ar-EG')} جنيه` : ''}
-                      </option>
-                    )
-                  })}
+                  {options.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
                 </select>
                 {errors.option && <p style={errorStyle}>{errors.option}</p>}
               </div>
@@ -368,6 +380,7 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                   style={fieldBorder('date')}
                   type="date"
                   min={todayISO()}
+                  max={maxPublicDate()}
                   value={form.date}
                   // A new day means a fresh set of hours — drop the old pick
                   onChange={e => {
@@ -376,7 +389,8 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                     // field doesn't flash "all free" before the answer lands.
                     setChecking(!!e.target.value)
                     setForm(f => ({ ...f, date: e.target.value, time: '' }))
-                    setErrors(err => ({ ...err, date: undefined, time: undefined }))
+                    const problem = e.target.value ? publicDateProblem(e.target.value, publicSettings) : null
+                    setErrors(err => ({ ...err, date: problem ? DATE_ERRORS[problem] : undefined, time: undefined }))
                   }}
                 />
                 {errors.date && <p style={errorStyle}>{errors.date}</p>}
@@ -387,10 +401,10 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                     clinic can actually give her. */}
                 <select
                   id="pb-time"
-                  style={{ ...fieldBorder('time'), opacity: !form.date || checking ? 0.55 : 1 }}
+                  style={{ ...fieldBorder('time'), opacity: !form.date || checking || dayClosed ? 0.55 : 1 }}
                   value={time}
                   onChange={e => set('time', e.target.value)}
-                  disabled={!form.date || checking}
+                  disabled={!form.date || checking || dayClosed}
                 >
                   <option value="">اختاري الوقت</option>
                   {/* An hour is either open for this session or it isn't —
@@ -414,11 +428,13 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
             <p style={noteStyle} role="status">
               {!form.date
                 ? 'اختاري اليوم الأول عشان نوريكِ المواعيد الفاضية.'
+                : dayClosed
+                  ? DATE_ERRORS.closed
                 : checking
                   ? 'بنشوف المواعيد المتاحة…'
                   : dayFull
                     ? 'اليوم ده محجوز بالكامل — من فضلك اختاري يوم تاني.'
-                    : `الجلسة دي ${minutes} دقيقة — ${freeCount} معاد ينفعوا ليها. الساعة اللي فيها وقت فاضي بتقول قد إيه فاضل فيها.`}
+                    : `الجلسة دي ${minutes} دقيقة — ${freeCount} معاد فاضي ليها.`}
             </p>
 
             <div>
@@ -428,11 +444,12 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
                 style={{ ...inputStyle, minHeight: '80px', resize: 'vertical' }}
                 placeholder="أي ملاحظات أو استفسارات..."
                 value={form.notes}
+                maxLength={500}
                 onChange={e => set('notes', e.target.value)}
               />
             </div>
 
-            <button type="submit" style={{ ...btnStyle, opacity: dayFull ? 0.5 : btnStyle.opacity }} disabled={loading || dayFull}>
+            <button type="submit" style={{ ...btnStyle, opacity: dayFull || dayClosed ? 0.5 : btnStyle.opacity }} disabled={loading || dayFull || dayClosed}>
               {loading ? 'جارٍ الإرسال...' : 'اطلبي الحجز 🌸'}
             </button>
 
