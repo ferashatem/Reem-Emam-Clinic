@@ -70,7 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Offline, a missing cache entry looks like a missing account. It isn't.
           if (!snap.exists() && snap.metadata.fromCache) {
             setUserProfile(null)
-            setDenied('مفيش اتصال بالإنترنت — حدّثي الصفحة لما يرجع')
+            setDenied('مفيش اتصال بالإنترنت — الصفحة هتفتح لوحدها أول ما يرجع')
             setLoading(false)
             return
           }

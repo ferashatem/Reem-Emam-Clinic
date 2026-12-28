@@ -74,7 +74,7 @@ export default function StaffReservations() {
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
-  /** The assistant takes the money; the doctor closes the session. */
+  /** The desk closes sessions and takes money, but doesn't correct or hide them. */
   const collecting = userProfile?.role === 'staff'
 
   // A window, not the whole archive — a patient's full history lives on her own
@@ -282,9 +282,9 @@ export default function StaffReservations() {
   }
 
   /**
-   * The one thing this row is waiting for. The assistant collects money, the
-   * doctor closes sessions, and a request from the site needs confirming before
-   * either — so each row offers exactly one button, and never all of them.
+   * The one thing this row is waiting for: a request from the site needs
+   * confirming, a session needs closing, a debt needs collecting — so each row
+   * offers exactly one button, and never all of them.
    */
   function primaryAction(r: Reservation) {
     if (r.status === 'pending') {
@@ -295,8 +295,9 @@ export default function StaffReservations() {
         ? { label: `تحصيل ${formatMoney(dueOf(r))}`, color: 'primary' as const, onClick: () => setClosing(r) }
         : null
     }
-    if (collecting) return null
     if (r.status === 'completed') {
+      // Closed without a price — only a partner may add one now
+      if (collecting) return null
       return { label: 'تسعير', color: 'primary' as const, onClick: () => setClosing(r) }
     }
     // A session can't be closed before its day comes

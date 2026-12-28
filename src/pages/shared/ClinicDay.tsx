@@ -44,11 +44,9 @@ import PaymentsRounded from '@mui/icons-material/PaymentsRounded'
 import AccessTimeRounded from '@mui/icons-material/AccessTimeRounded'
 import LanguageRounded from '@mui/icons-material/LanguageRounded'
 import PhoneRounded from '@mui/icons-material/PhoneRounded'
-import AutoAwesomeRounded from '@mui/icons-material/AutoAwesomeRounded'
+import AddRounded from '@mui/icons-material/AddRounded'
 import DescriptionRounded from '@mui/icons-material/DescriptionRounded'
-import DrawRounded from '@mui/icons-material/DrawRounded'
 import FolderSharedRounded from '@mui/icons-material/FolderSharedRounded'
-import MedicalInformationRounded from '@mui/icons-material/MedicalInformationRounded'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
 import { BRANCHES, BRANCH_INFO, branchOfReservation } from '../../utils/branches'
 import { isMedicalOutdated, reactionLabel, type TreatmentSheet } from '../../utils/clinical'
@@ -98,6 +96,7 @@ export default function ClinicDay() {
   const [sideTab, setSideTab] = useState<SideTab>('queue')
   const [branch, setBranch] = useState<Branch | 'all'>('all')
   const panel = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
 
   // The whole page is "who is in the chair right now", so the clock has to move.
   const [clock, setClock] = useState(() => new Date().toTimeString().slice(0, 5))
@@ -182,7 +181,7 @@ export default function ClinicDay() {
 
   function pick(id: string) {
     setPickedId(id)
-    // On a phone the file sits above the list, off screen.
+    // On a phone the file sits under the list, off screen.
     if (window.matchMedia('(max-width: 1023px)').matches) {
       panel.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
     }
@@ -266,6 +265,12 @@ export default function ClinicDay() {
         subtitle={`${formatDateAr(date)}${isToday ? ` · الساعة ${formatTime(clock)}` : ''}`}
         action={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <MuiButton
+              variant="contained" startIcon={<AddRounded />} component={Link} to={`${base}/reservations?new=1`}
+              sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              حجز جديد
+            </MuiButton>
             <Input
               type="date"
               value={date}
@@ -342,7 +347,8 @@ export default function ClinicDay() {
               working the desk ever scrolled to find it. */}
           <Paper
             variant="outlined"
-            className="order-2 lg:order-1 flex flex-col lg:min-h-0 lg:h-full overflow-hidden"
+            ref={list}
+            className="flex flex-col lg:min-h-0 lg:h-full overflow-hidden"
           >
             <MuiTabs
               value={sideTab}
@@ -414,7 +420,15 @@ export default function ClinicDay() {
           </Paper>
 
           {/* The file of whoever is selected */}
-          <div ref={panel} className="order-1 lg:order-2 min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto">
+          <div ref={panel} className="scroll-mt-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => list.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+              className="lg:hidden mb-2 py-2 text-sm font-semibold"
+              style={{ color: C.primary }}
+            >
+              ↑ رجوع للطابور
+            </button>
             {selected ? (
               <PatientPanel
                 key={selected.id}
@@ -689,6 +703,19 @@ function PatientPanel({
   // package has no price to change.
   const canClose = started && (open || (r.status === 'completed' && (due > 0 || (seesReports && !r.package_id))))
 
+  // The order the work is done in. Nothing here blocks the next one: the
+  // doctor may have her reasons, so an undone step is marked, not enforced.
+  const steps: Step[] = client && r.status !== 'no_show' ? [
+    { key: 'medical', label: 'الملف الطبي', done: !medicalStale, onClick: () => onWrite('medical') },
+    ...(isLaser ? [
+      { key: 'consent', label: 'الموافقة', done: signed, onClick: () => onWrite('consent') },
+      ...(happened && started
+        ? [{ key: 'sheet', label: 'شيت الليزر', done: !!sheet, onClick: () => onWrite('sheet') }] : []),
+    ] : []),
+  ] : []
+
+  const closeLabel = !priced ? 'إنهاء الجلسة وتسجيل السعر' : due > 0 ? `تحصيل ${formatMoney(due)}` : 'تعديل الجلسة'
+
   return (
     <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
       {/* Header */}
@@ -747,6 +774,29 @@ function PatientPanel({
             </Alert>
           )}
 
+          {/* What she does now, ahead of anything there is to read */}
+          <Stack spacing={1.25} sx={{ mb: 2.5 }}>
+            {steps.length > 0 && <Steps steps={steps} busy={busy} />}
+            {canClose && (
+              <MuiButton
+                variant={priced && due <= 0 ? 'outlined' : 'contained'} size="large" fullWidth
+                disabled={busy} onClick={onClose}
+              >
+                {steps.length > 0 && !priced ? `${steps.length + 1}. ${closeLabel}` : closeLabel}
+              </MuiButton>
+            )}
+            {r.status === 'pending' && (
+              <MuiButton variant="contained" color="success" size="large" fullWidth disabled={busy} onClick={onConfirm}>
+                تأكيد الحجز
+              </MuiButton>
+            )}
+            {r.status === 'no_show' && (
+              <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onRestore}>
+                جت — رجّعي الحجز
+              </MuiButton>
+            )}
+          </Stack>
+
           <Box
             sx={{
               display: 'grid',
@@ -785,7 +835,7 @@ function PatientPanel({
               <p className="text-sm text-gray-500">
                 {paid > 0 && <>مدفوع عربون {formatMoney(paid)}. </>}
                 {open
-                  ? 'لسه متسعّرتش — اقفلي الجلسة من «إنهاء الجلسة» وسجّلي الإجمالي.'
+                  ? 'لسه متسعّرتش — السعر بيتسجل في «إنهاء الجلسة».'
                   : r.status === 'no_show' ? 'محضرتش الميعاد ده.' : 'مستنية التأكيد.'}
               </p>
             )}
@@ -822,44 +872,11 @@ function PatientPanel({
 
           <Divider sx={{ my: 2.5 }} />
 
-          {/* What she does now — closing the session is the whole job, so it
-              gets the full-width primary button and everything else is quiet. */}
-          <Stack spacing={1.25}>
-            {canClose && (
-              <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onClose}>
-                {!priced ? 'إنهاء الجلسة وتسجيل السعر' : due > 0 ? `تحصيل ${formatMoney(due)}` : 'تعديل الجلسة'}
-              </MuiButton>
-            )}
-            {r.status === 'pending' && (
-              <MuiButton variant="contained" color="success" size="large" fullWidth disabled={busy} onClick={onConfirm}>
-                تأكيد الحجز
-              </MuiButton>
-            )}
-            {r.status === 'no_show' && (
-              <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onRestore}>
-                جت — رجّعي الحجز
-              </MuiButton>
-            )}
-
+          {/* The rest — needed now and then, so it stays quiet */}
+          <Stack>
             <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-              {client && isLaser && happened && started && (
-                <MuiButton variant="outlined" startIcon={<AutoAwesomeRounded />} disabled={busy} onClick={() => onWrite('sheet')}>
-                  شيت الليزر{sheet ? ' ✓' : ''}
-                </MuiButton>
-              )}
-              {client && (
-                <MuiButton
-                  variant="outlined" color={medicalStale ? 'warning' : 'primary'}
-                  startIcon={<MedicalInformationRounded />} disabled={busy} onClick={() => onWrite('medical')}
-                >
-                  الملف الطبي
-                </MuiButton>
-              )}
-              {client && (
-                <MuiButton
-                  variant="outlined" color={signed ? 'primary' : 'warning'}
-                  startIcon={<DrawRounded />} disabled={busy} onClick={() => onWrite('consent')}
-                >
+              {client && !isLaser && (
+                <MuiButton variant="outlined" disabled={busy} onClick={() => onWrite('consent')}>
                   {signed ? 'موافقة ✓' : 'موافقة'}
                 </MuiButton>
               )}
@@ -901,6 +918,36 @@ function PatientPanel({
         </Box>
       )}
     </Paper>
+  )
+}
+
+interface Step { key: string; label: string; done: boolean; onClick: () => void }
+
+/** The session's paperwork in order: done, up next, or still to come. */
+function Steps({ steps, busy }: { steps: Step[]; busy: boolean }) {
+  const next = steps.find(s => !s.done)?.key
+  return (
+    <ol className="grid gap-2" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+      {steps.map((s, i) => {
+        const tone = s.done
+          ? { bg: '#ECFDF5', border: '#A7F3D0', color: '#065F46', hint: 'متسجل' }
+          : s.key === next
+            ? { bg: '#FFFBEB', border: '#FCD34D', color: '#92400E', hint: 'اعمليها دلوقتي' }
+            : { bg: '#fff', border: C.primarySoft, color: C.text, hint: 'بعدها' }
+        return (
+          <li key={s.key}>
+            <button
+              type="button" disabled={busy} onClick={s.onClick}
+              className="w-full h-full rounded-xl border px-2 py-2.5 text-center disabled:opacity-50"
+              style={{ backgroundColor: tone.bg, borderColor: tone.border, color: tone.color }}
+            >
+              <span className="block text-sm font-bold">{s.done ? '✓' : `${i + 1}.`} {s.label}</span>
+              <span className="block text-xs mt-0.5">{tone.hint}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
   )
 }
 

@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useState, useSyncExternalStore } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Fragment, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../context/AuthContext'
 import { useInternalScreen } from '../../context/LangContext'
 import { signOut } from '../../services/auth'
 import { useConfirm } from '../ui/ConfirmDialog'
+import Modal from '../ui/Modal'
+import { GUIDE_URL, helpFor } from './help'
 import MuiProvider from '../../theme/mui'
 import { C } from '../../theme'
 
@@ -30,6 +32,17 @@ function watchConnection(notify: () => void) {
   }
 }
 
+const OPEN_GROUPS_KEY = 'nav-open-groups'
+
+/** Money is opened daily; the rest stays folded until somebody wants it. */
+function savedGroups(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(OPEN_GROUPS_KEY) ?? '')
+    if (Array.isArray(saved)) return saved.filter(g => typeof g === 'string')
+  } catch { /* nothing saved yet, or storage is blocked */ }
+  return ['الفلوس']
+}
+
 /**
  * Shared dashboard chrome for every internal role.
  * Desktop: fixed sidebar. Mobile: top bar + slide-in drawer, plus a bottom bar
@@ -41,6 +54,19 @@ export default function AppShell({ roleLabel, links }: Props) {
   const navigate = useNavigate()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const { confirm, dialog } = useConfirm()
+  const { pathname } = useLocation()
+  const [helpOpen, setHelpOpen] = useState(false)
+  const closeHelp = useCallback(() => setHelpOpen(false), [])
+  const help = helpFor(pathname)
+  const [openGroups, setOpenGroups] = useState(savedGroups)
+  const activeGroup = links.find(l => pathname.startsWith(l.to))?.group
+
+  function toggleGroup(group: string) {
+    const next = openGroups.includes(group) ? openGroups.filter(g => g !== group) : [...openGroups, group]
+    setOpenGroups(next)
+    try { localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(next)) } catch { /* only a preference */ }
+  }
+
   const online = useSyncExternalStore(watchConnection, () => navigator.onLine)
 
   useEffect(() => {
@@ -84,27 +110,47 @@ export default function AppShell({ roleLabel, links }: Props) {
   /** `onNavigate` lets the drawer close itself the moment a link is tapped. */
   const navFor = (onNavigate?: () => void) => (
     <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-      {links.map((link, i) => (
+      {links.map((link, i) => {
+        const { group } = link
+        // The section holding the page on screen can't be folded away under it
+        const shown = !group || group === activeGroup || openGroups.includes(group)
+        return (
         <Fragment key={link.to}>
-        {link.group && link.group !== links[i - 1]?.group && (
-          <p className="px-3 pt-4 pb-1 text-xs font-semibold text-gray-400">{link.group}</p>
+        {group && group !== links[i - 1]?.group && (
+          <button
+            type="button" aria-expanded={shown} disabled={group === activeGroup}
+            onClick={() => toggleGroup(group)}
+            className="w-full flex items-center justify-between px-4 pt-3 pb-1.5 text-xs font-semibold text-gray-500"
+          >
+            <span>{group}</span>
+            {group !== activeGroup && <span aria-hidden>{shown ? '▴' : '▾'}</span>}
+          </button>
         )}
-        <NavLink
+        {shown && <NavLink
           to={link.to}
           onClick={onNavigate}
           className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
         >
           <span aria-hidden>{link.icon}</span>
           <span>{link.label}</span>
-        </NavLink>
+        </NavLink>}
         </Fragment>
-      ))}
+        )
+      })}
     </nav>
   )
 
   const account = (
     <div className="p-4 border-t" style={{ borderColor: C.primarySoft }}>
-      <div className="mb-3 px-2 min-w-0">
+      <button
+        type="button"
+        onClick={() => { setDrawerOpen(false); setHelpOpen(true) }}
+        className="w-full text-start px-3 py-2 mb-2 rounded-xl text-sm font-semibold"
+        style={{ backgroundColor: C.bg, color: C.primary }}
+      >
+        <span aria-hidden>❓</span> مساعدة
+      </button>
+      <div className="mb-1 px-3 min-w-0">
         <p className="text-sm font-medium truncate" style={{ color: C.text }}>{userProfile?.name}</p>
         <p className="text-xs text-gray-400 truncate" dir="ltr">{userProfile?.phone}</p>
       </div>
@@ -169,7 +215,13 @@ export default function AppShell({ roleLabel, links }: Props) {
               ☰
             </button>
             <span className="font-bold text-sm truncate" style={{ color: C.primary }}>ريم غلو هاوس</span>
-            <span className="text-xs text-gray-400 truncate max-w-[35%]">{userProfile?.name}</span>
+            <button
+              onClick={() => setHelpOpen(true)}
+              className="shrink-0 h-10 px-3 rounded-xl text-sm font-semibold"
+              style={{ backgroundColor: C.bg, color: C.primary }}
+            >
+              مساعدة
+            </button>
           </header>
 
           {!online && (
@@ -205,6 +257,35 @@ export default function AppShell({ roleLabel, links }: Props) {
           </nav>
         )}
 
+        <Modal open={helpOpen} onClose={closeHelp} title={help ? `مساعدة — ${help.title}` : 'مساعدة'}>
+          {help && (
+            <ol className="space-y-3">
+              {help.steps.map((step, i) => (
+                <li key={step} className="flex items-start gap-3 text-sm leading-relaxed">
+                  <span
+                    className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-xs font-bold text-white"
+                    style={{ backgroundColor: C.primary }}
+                  >
+                    {i + 1}
+                  </span>
+                  <span>{step}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          {help?.note && (
+            <p className="mt-4 rounded-xl px-4 py-3 text-sm leading-relaxed" style={{ backgroundColor: '#FFF7ED', color: '#9A3412' }}>
+              {help.note}
+            </p>
+          )}
+          <a
+            href={GUIDE_URL} target="_blank" rel="noopener noreferrer"
+            className="mt-5 block rounded-xl border px-4 py-3 text-sm font-semibold text-center"
+            style={{ borderColor: C.primarySoft, color: C.primary }}
+          >
+            📖 دليل الاستخدام الكامل (PDF)
+          </a>
+        </Modal>
         {dialog}
       </div>
     </MuiProvider>

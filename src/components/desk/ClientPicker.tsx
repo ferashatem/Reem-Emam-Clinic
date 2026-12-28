@@ -15,11 +15,13 @@ interface Props {
   selected: Pick<Client, 'id' | 'name' | 'phone'> | null
   onSelect: (id: string) => void
   invalid?: boolean
+  /** Offers to open a file for whoever was typed and not found. */
+  onCreate?: (typed: string) => void
 }
 
 /** Finds a patient by name or number. Once chosen she stays put until changed. */
 export default function ClientPicker({
-  clients, loading, error, onRetry, selected, onSelect, invalid,
+  clients, loading, error, onRetry, selected, onSelect, invalid, onCreate,
 }: Props) {
   const [search, setSearch] = useState('')
 
@@ -69,7 +71,14 @@ export default function ClientPicker({
         ) : loading || !clients ? (
           <p className="text-sm text-gray-400 text-center py-6">بنجيب ملفات العميلات...</p>
         ) : found.length === 0 ? (
-          <p className="text-sm text-gray-400 text-center py-6">مفيش عميلة بالاسم أو الرقم ده</p>
+          <div className="text-center py-5 px-3 space-y-3">
+            <p className="text-sm text-gray-500">مفيش عميلة بالاسم أو الرقم ده</p>
+            {onCreate && search.trim() && (
+              <Button type="button" size="sm" onClick={() => onCreate(search.trim())}>
+                + افتحي ملف جديد لـ «{search.trim()}»
+              </Button>
+            )}
+          </div>
         ) : (
           <>
             {found.slice(0, SHOWN).map(c => (

@@ -3,6 +3,7 @@
 موقع عام للحجز + لوحة تحكم للعيادة. React + TypeScript + Vite + Firebase.
 
 - شرح النظام وطريقة شغله: [ARCHITECTURE/CLINIC_OPERATIONS.md](ARCHITECTURE/CLINIC_OPERATIONS.md)
+- دليل الاستخدام للعيادة: [public/guide.pdf](public/guide.pdf) — الكلام والصور في `docs/guide/`، وبيتبني بـ `node docs/guide/build.mjs`. بيفتح من غير تسجيل دخول، فما يتحطش فيه بيانات حقيقية.
 - باقي ملفات `ARCHITECTURE/` بتوصف نسخة قديمة (Next.js) ومش مرجع للكود الحالي.
 
 ## التشغيل على جهازك

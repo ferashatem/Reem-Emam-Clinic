@@ -15,11 +15,12 @@ import { bookingWarnings, checkBookingForm, offeredServices } from './bookingRul
 import type { BookingValues, FormErrors } from './bookingRules'
 import { safetyAlerts, stopAlerts } from '../../utils/clinical'
 import { formatMoney, formatTime, todayISO } from '../../utils/formatters'
+import { addDaysISO } from '../../utils/deskQueues'
 import { priceOf } from '../../utils/pricing'
 import { groupServices, optionsOf, pricedService, sessionMinutes } from '../../utils/services'
 import { CLINIC_SLOTS, fitsInSlot, isSlotPast, slotOf, slotUsage } from '../../utils/slots'
 import { BRANCH_INFO, branchOf, reservationsOfBranch } from '../../utils/branches'
-import { normalizePhone, validateEgyptianPhone } from '../../utils/validators'
+import { normalizeDigits, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
 import type { Branch, Client, Reservation, Service } from '../../types'
 
@@ -35,6 +36,8 @@ interface Props {
   onClose: () => void
   onSaved: () => void
 }
+
+const QUICK_DAYS = [['النهاردة', 0], ['بكرة', 1], ['بعد بكرة', 2]] as const
 
 /**
  * A booking is only who, what, and when. The price isn't settled until the
@@ -278,6 +281,12 @@ export default function BookingFormModal({
                 selected={selected}
                 onSelect={clientId => set({ clientId })}
                 invalid={!!errors.clientId}
+                // What she already typed is either the name or the number
+                onCreate={target ? undefined : typed => set({
+                  mode: 'new',
+                  ...(/^[+\d\s-]+$/.test(normalizeDigits(typed))
+                    ? { phone: normalizeDigits(typed), name: '' } : { name: typed, phone: '' }),
+                })}
               />
             </Field>
           ) : (
@@ -385,6 +394,23 @@ export default function BookingFormModal({
                 onChange={e => set({ date: e.target.value })}
                 invalid={!!errors.date}
               />
+              <div className="flex flex-wrap gap-2 mt-2">
+                {QUICK_DAYS.map(([label, days]) => {
+                  const date = addDaysISO(todayISO(), days)
+                  const on = values.date === date
+                  return (
+                    <button
+                      key={days} type="button" aria-pressed={on} onClick={() => set({ date })}
+                      className="px-3 py-1.5 rounded-full text-xs border"
+                      style={on
+                        ? { backgroundColor: C.primary, borderColor: C.primary, color: '#fff' }
+                        : { borderColor: C.primarySoft, color: C.primary }}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
             </Field>
             <Field
               label="الوقت" required error={errors.time}
