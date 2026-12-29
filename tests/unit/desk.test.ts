@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bookingLink, readBookingLink } from '../../src/components/desk/bookingLink'
-import { bookingWarnings, checkBookingForm, offeredServices } from '../../src/components/desk/bookingRules'
+import { bookingWarnings, checkBookingForm, lastBookedService, offeredServices, visitsAhead } from '../../src/components/desk/bookingRules'
 import { helpFor } from '../../src/components/layout/help'
 import type { BookingValues } from '../../src/components/desk/bookingRules'
 import {
@@ -226,5 +226,35 @@ describe('help for the screen she is on', () => {
     expect(helpFor('/admin/patients')?.steps.join()).toMatch(/الموافقات/)
     expect(helpFor('/staff/cash')).toBe(helpFor('/admin/cash'))
     expect(helpFor('/staff/nowhere')).toBeNull()
+  })
+})
+
+describe('what the form offers her from her history', () => {
+  const service = (id: string, over = {}) => ({ id, name: id, is_active: true, branch: 'laser', parent_id: null, ...over }) as never
+  const visit = (id: string, over = {}) =>
+    ({ id, service_id: 'laser', status: 'completed', date: '2020-01-01', time: '10:00', ...over }) as never
+  const services = [
+    service('laser'), service('candela', { parent_id: 'laser' }), service('old', { is_active: false }),
+    service('under-old', { parent_id: 'old' }), service('consult', { branch: 'consult' }),
+  ]
+
+  it('takes the newest visit that can still be booked', () => {
+    const rows = [
+      visit('1', { service_id: 'laser', status: 'cancelled' }), visit('2', { service_id: 'old' }),
+      visit('3', { service_id: 'under-old' }), visit('4', { service_id: 'candela' }), visit('5'),
+    ]
+    expect(lastBookedService(rows, services, null)?.id).toBe('candela')
+  })
+  it('stays inside the line on screen', () => {
+    expect(lastBookedService([visit('1', { service_id: 'consult' }), visit('2')], services, 'laser')?.id).toBe('laser')
+    expect(lastBookedService([visit('1', { service_id: 'consult' })], services, 'laser')).toBeNull()
+  })
+  it('lists what is still ahead, soonest first', () => {
+    const rows = [
+      visit('late', { date: '2999-02-01', status: 'confirmed' }), visit('soon', { date: '2999-01-01', status: 'pending' }),
+      visit('gone', { date: '2999-01-01', status: 'cancelled' }), visit('past', { status: 'confirmed' }),
+    ]
+    expect(visitsAhead(rows).map(r => r.id)).toEqual(['soon', 'late'])
+    expect(visitsAhead(rows, 'soon').map(r => r.id)).toEqual(['late'])
   })
 })

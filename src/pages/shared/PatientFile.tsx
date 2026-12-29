@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import {
   getClientById, getPaymentsByClient, getReservationsByClient, getSessionReportsByClient,
@@ -19,7 +19,9 @@ import { useConfirm } from '../../components/ui/ConfirmDialog'
 import { LoadingBlock, ErrorState } from '../../components/ui/Feedback'
 import { Button } from '../../components/ui/Form'
 import ClientPackagesPanel from '../../components/packages/ClientPackagesPanel'
-import { bookingLink } from '../../components/desk/bookingLink'
+import { useBookingDesk, useBookingsSaved } from '../../components/desk/bookingDesk'
+import { useCancelBooking } from '../../components/desk/useCancelBooking'
+import CloseSessionSheet from '../../components/session/CloseSessionSheet'
 import BalanceSplit from '../../components/clinical/BalanceSplit'
 import ClientFormModal from '../../components/clinical/ClientFormModal'
 import ConsentCard from '../../components/clinical/ConsentCard'
@@ -32,7 +34,7 @@ import { SOURCE_LABELS } from '../../components/clinical/sources'
 import TreatmentCard from '../../components/clinical/TreatmentCard'
 import TreatmentForm from '../../components/clinical/TreatmentForm'
 import {
-  FITZPATRICK, MEDICAL_FLAGS, balanceOwed, type TreatmentSheet,
+  FITZPATRICK, MEDICAL_FLAGS, balanceOwed, packageDue, type TreatmentSheet,
 } from '../../utils/clinical'
 import {
   formatDateAr, formatDateShort, formatMoney, formatTime, toDate, toNumber, todayISO,
@@ -54,7 +56,8 @@ export default function PatientFile() {
 
 function FileView({ clientId }: { clientId: string }) {
   const base = useBasePath()
-  const navigate = useNavigate()
+  const openBooking = useBookingDesk()
+  const bookingsSaved = useBookingsSaved()
   const { role, userProfile } = useAuth()
   const isPartner = role === 'admin' || role === 'super_admin'
   const { confirm, dialog } = useConfirm()
@@ -76,7 +79,10 @@ function FileView({ clientId }: { clientId: string }) {
       getClientPackages(clientId),
     ])
     return { client, reservations, reports, payments, treatments, consents, packages }
-  }, [clientId, isPartner])
+  }, [clientId, isPartner, bookingsSaved])
+
+  const [collecting, setCollecting] = useState<Reservation | null>(null)
+  const { askCancel, cancelDialog } = useCancelBooking(reload)
 
   const stats = useMemo(() => {
     if (!data) return null
@@ -159,6 +165,10 @@ function FileView({ clientId }: { clientId: string }) {
     .filter(r => r.date >= today && (r.status === 'confirmed' || r.status === 'pending'))
     .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
 
+  // The same rule as «تحصيل» on the clinic day: closed at a price, not paid in full.
+  const owed = reservations.filter(r => isLive(r) && r.status !== 'pending' && r.date <= today && dueOf(r) > 0)
+  const packagesOwed = packages.reduce((s, p) => s + packageDue(p), 0)
+
   // Laser visits that happened and still have no sheet.
   const missingSheets = reservations.filter(r =>
     r.status === 'completed' && branchOfReservation(r) === 'laser' &&
@@ -175,7 +185,7 @@ function FileView({ clientId }: { clientId: string }) {
         subtitle={`\u2066${client.phone}\u2069`}
         action={
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => navigate(bookingLink(base, { clientId }))}>+ حجز جديد</Button>
+            <Button onClick={() => openBooking({ prefill: { clientId } })}>+ حجز جديد</Button>
             <Button variant="outline" onClick={() => setOpen('edit')}>تعديل البيانات</Button>
           </div>
         }
@@ -195,11 +205,36 @@ function FileView({ clientId }: { clientId: string }) {
                     <span className="font-semibold">{r.date === today ? 'النهاردة' : formatDateAr(r.date)} · {formatTime(r.time)}</span>
                     <span className="text-gray-500">{r.service_name || 'خدمة'}</span>
                     <StatusBadge status={r.status} />
+                    <span className="ms-auto flex gap-2">
+                      <Button size="sm" variant="outline" onClick={() => openBooking({ target: r })}>تعديل الميعاد</Button>
+                      <Button size="sm" variant="ghost" style={{ color: C.red }} onClick={() => { void askCancel(r) }}>إلغاء</Button>
+                    </span>
                   </li>
                 ))}
               </ul>
             )}
           </Card>
+
+          {(owed.length > 0 || packagesOwed > 0) && (
+            <Card title="فلوس لسه عليها">
+              <ul className="space-y-2">
+                {owed.map(r => (
+                  <li key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-semibold">{formatDateShort(r.date)}</span>
+                    <span className="text-gray-500">{r.service_name || 'خدمة'}</span>
+                    <Button size="sm" className="ms-auto" onClick={() => setCollecting(r)}>تحصيل {formatMoney(dueOf(r))}</Button>
+                  </li>
+                ))}
+                {packagesOwed > 0 && (
+                  <li className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-semibold">الباكدجات</span>
+                    <span className="text-gray-500">باقي {formatMoney(packagesOwed)}</span>
+                    <Button size="sm" variant="outline" className="ms-auto" onClick={() => changeTab('packages')}>افتحي الباكدجات</Button>
+                  </li>
+                )}
+              </ul>
+            </Card>
+          )}
 
           <div className={`grid grid-cols-2 gap-3 sm:gap-4 ${isPartner ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
             <StatCard label="عدد الزيارات" value={stats.visits} icon="📅" hint={`${stats.done} جلسة خلصت`} />
@@ -294,6 +329,11 @@ function FileView({ clientId }: { clientId: string }) {
           onClose={() => setSheet(null)} onSaved={saved}
         />
       )}
+      <CloseSessionSheet
+        reservation={collecting} onClose={() => setCollecting(null)}
+        onSaved={() => { setCollecting(null); reload() }}
+      />
+      {cancelDialog}
       {dialog}
     </div>
   )

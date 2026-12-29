@@ -15,10 +15,10 @@ import PageHeader from '../../components/ui/PageHeader'
 import EmptyState from '../../components/ui/EmptyState'
 import StatusBadge from '../../components/ui/StatusBadge'
 import CloseSessionSheet from '../../components/session/CloseSessionSheet'
-import BookingFormModal from '../../components/desk/BookingFormModal'
-import ReasonDialog from '../../components/desk/ReasonDialog'
+import { useBookingDesk } from '../../components/desk/bookingDesk'
+import { useCancelBooking } from '../../components/desk/useCancelBooking'
 import { ARCHIVE_WINDOW_DAYS } from '../../components/desk/bookingRules'
-import { readBookingLink, type BookingPrefill } from '../../components/desk/bookingLink'
+import { readBookingLink } from '../../components/desk/bookingLink'
 import { BranchPill } from '../../components/ui/Pills'
 import { ErrorState } from '../../components/ui/Feedback'
 import DataTable, { type Column } from '../../components/ui/DataTable'
@@ -47,6 +47,7 @@ import {
 import { dueOf, isPriced, priceLabel } from '../../utils/pricing'
 import { pricedService } from '../../utils/services'
 import { BRANCHES, BRANCH_INFO, branchOfReservation } from '../../utils/branches'
+import { matchesPerson } from '../../utils/clinical'
 import { normalizeDigits } from '../../utils/validators'
 import { asMessageClinic, buildConfirmationMessage, buildWhatsAppLink } from '../../utils/whatsapp'
 import { C } from '../../theme'
@@ -56,16 +57,8 @@ type TabKey = 'today' | 'requests' | 'upcoming' | 'past'
 /** The desk can work one line at a time, or watch both at once. */
 type BranchFilter = Branch | 'all'
 
-/** The booking form, open on a new booking or on an existing one. */
-interface OpenForm {
-  target: Reservation | null
-  prefill?: BookingPrefill | null
-}
-
 const isSettled = (r: Reservation) =>
   r.status === 'completed' || r.status === 'cancelled' || r.status === 'no_show'
-
-const CANCEL_REASONS = ['اعتذرت', 'هتأجل لمعاد تاني', 'محدش رد على التليفون', 'العيادة اعتذرت']
 
 export default function StaffReservations() {
   const { userProfile } = useAuth()
@@ -112,15 +105,15 @@ export default function StaffReservations() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready])
 
-  /** Sent here by another screen to book someone, or to fill an hour. */
-  const [form, setForm] = useState<OpenForm | null>(() => {
-    const prefill = readBookingLink(params, location.state)
-    return prefill && { target: null, prefill }
-  })
-  // Taken off the address once read, so a refresh doesn't open the form again.
+  /** An old link that asks for the form. Taken off the address once read, so a refresh doesn't open it again. */
+  const openBooking = useBookingDesk()
   useEffect(() => {
-    if (params.has('new')) setParams({}, { replace: true, state: null })
-  }, [params, setParams])
+    const prefill = readBookingLink(params, location.state)
+    if (!prefill) return
+    openBooking({ prefill })
+    setParams({}, { replace: true, state: null })
+  }, [params, location.state, openBooking, setParams])
+  const { askCancel, cancelDialog } = useCancelBooking()
 
   const [tab, setTab] = useState<TabKey>(params.get('tab') === 'requests' ? 'requests' : 'today')
   /**
@@ -130,7 +123,6 @@ export default function StaffReservations() {
   const [branchFilter, setBranchFilter] = useState<BranchFilter>('all')
   const [search, setSearch] = useState('')
   const [closing, setClosing] = useState<Reservation | null>(null)
-  const [cancelling, setCancelling] = useState<Reservation | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const serviceMap = useMemo(
@@ -197,12 +189,15 @@ export default function StaffReservations() {
     }
   }, [reservations, requests.data, branchFilter, services])
 
+  // Typed, it looks through every tab: whoever is on the phone doesn't know
+  // which one her booking is in. What's still ahead comes before the archive.
   const query = normalizeDigits(search.trim().toLowerCase())
-  const visible = !query ? buckets[tab] : buckets[tab].filter(r =>
-    nameOf(r).toLowerCase().includes(query) ||
-    phoneOf(r).includes(query.replace(/[\s-]/g, '')) ||
-    serviceOf(r).toLowerCase().includes(query)
-  )
+  const everywhere = [...new Map(
+    [...buckets.today, ...buckets.upcoming, ...buckets.requests, ...buckets.past].map(r => [r.id, r])
+  ).values()]
+  const visible = !query ? buckets[tab] : everywhere.filter(r =>
+    matchesPerson(query, { name: r.client_name, phone: r.client_phone }) ||
+    serviceOf(r).toLowerCase().includes(query))
 
   // ─── Row actions ──────────────────────────────────────────────────────────
   /** True once it's done — the caller may then close whatever asked for it. */
@@ -227,17 +222,6 @@ export default function StaffReservations() {
       const { reused } = await confirmReservation(r, userProfile)
       if (reused) toast('العميلة دي عندها ملف قديم — تم الربط بيه', { icon: 'ℹ️' })
     }, 'تم تأكيد الحجز ✅')
-  }
-
-  /** Money on a booking keeps it from being cancelled — said before she types a reason. */
-  async function askCancel(r: Reservation) {
-    const paid = toNumber(r.paid_amount)
-    if (paid <= 0) return setCancelling(r)
-    await confirm({
-      title: 'مدفوع على الحجز ده',
-      message: `${nameOf(r)} دافعة ${formatMoney(paid)} على الحجز. لازم الفلوس تترجع الأول، وبعدين يتلغي.`,
-      confirmLabel: 'فهمت',
-    })
   }
 
   async function handleNoShow(r: Reservation) {
@@ -404,7 +388,7 @@ export default function StaffReservations() {
           {
             label: 'تعديل',
             icon: <EditRounded fontSize="small" />,
-            onClick: () => setForm({ target: r }),
+            onClick: () => openBooking({ target: r }),
             hidden: settled,
           },
           {
@@ -486,8 +470,7 @@ export default function StaffReservations() {
     <MuiButton
       variant="contained"
       startIcon={<AddRounded />}
-      onClick={() => setForm({ target: null })}
-      disabled={!setup.data}
+      onClick={() => openBooking({ branch: branchFilter === 'all' ? null : branchFilter })}
       sx={{ whiteSpace: 'nowrap' }}
     >
       حجز جديد
@@ -505,8 +488,9 @@ export default function StaffReservations() {
   const tableHeader = (
     <>
       <MuiTabs
-        value={tab}
-        onChange={(_, v: TabKey) => setTab(v)}
+        // A search looks everywhere, so no tab is the one on screen
+        value={query ? false : tab}
+        onChange={(_, v: TabKey) => { setTab(v); setSearch('') }}
         variant="scrollable"
         scrollButtons={false}
         sx={{
@@ -564,7 +548,7 @@ export default function StaffReservations() {
           }}
         />
         <Box sx={{ fontSize: '0.8rem', color: 'text.secondary', whiteSpace: 'nowrap' }}>
-          {visible.length} من {reservations.length}
+          {query ? `${visible.length} نتيجة في كل الحجوزات` : `${visible.length} من ${reservations.length}`}
         </Box>
         <Stack direction="row" spacing={0.75}>
           <Chip
@@ -618,40 +602,13 @@ export default function StaffReservations() {
           empty={
             <EmptyState
               icon={search ? '🔍' : '📅'}
-              title={search ? 'مفيش نتائج للبحث ده في التبويب ده' : emptyTitles[tab]}
-              description={search ? 'جربي اسم أو رقم تاني' : undefined}
+              title={search ? 'مفيش حجز بالاسم أو الرقم ده' : emptyTitles[tab]}
+              description={search ? `البحث في آخر ${ARCHIVE_WINDOW_DAYS} يوم والجاي — الأقدم من كده في ملف العميلة` : undefined}
               action={!search ? addButton : undefined}
             />
           }
         />
         </div>
-      )}
-
-      {form && setup.data && live.data && (
-        <BookingFormModal
-          key={form.target?.id ?? 'new'}
-          target={form.target}
-          prefill={form.prefill}
-          branch={form.prefill?.branch ?? (branchFilter === 'all' ? null : branchFilter)}
-          services={services}
-          reservations={reservations}
-          onClose={() => setForm(null)}
-          onSaved={() => setForm(null)}
-        />
-      )}
-
-      {cancelling && (
-        <ReasonDialog
-          title="إلغاء الحجز"
-          message={`حجز ${nameOf(cancelling)} يوم ${formatDateShort(cancelling.date)} ${formatTime(cancelling.time)}`}
-          label="سبب الإلغاء"
-          suggestions={CANCEL_REASONS}
-          confirmLabel="إلغاء الحجز"
-          onClose={() => setCancelling(null)}
-          onSubmit={reason => run(cancelling, () => setReservationStatus({
-            id: cancelling.id, to: 'cancelled', reason, actor: userProfile,
-          }), 'تم إلغاء الحجز')}
-        />
       )}
 
       <CloseSessionSheet
@@ -661,6 +618,7 @@ export default function StaffReservations() {
         onSaved={() => setClosing(null)}
       />
 
+      {cancelDialog}
       {dialog}
     </div>
   )

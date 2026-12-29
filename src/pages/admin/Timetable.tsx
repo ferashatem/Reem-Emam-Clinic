@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { getServices } from '../../services/firestore'
 import { getPublicSettings } from '../../services/settings'
 import { useBasePath } from '../../hooks/useBasePath'
@@ -11,7 +11,7 @@ import Modal from '../../components/ui/Modal'
 import StatusBadge from '../../components/ui/StatusBadge'
 import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
 import { Button } from '../../components/ui/Form'
-import { bookingLink } from '../../components/desk/bookingLink'
+import { useBookingDesk } from '../../components/desk/bookingDesk'
 import { addDaysISO } from '../../utils/deskQueues'
 import { BRANCHES, BRANCH_INFO, reservationsOfBranch } from '../../utils/branches'
 import { WEEKDAYS, closedReason } from '../../utils/closedDays'
@@ -51,7 +51,7 @@ interface Hour {
 
 export default function Timetable() {
   const base = useBasePath()
-  const navigate = useNavigate()
+  const openBooking = useBookingDesk()
   const today = todayISO()
 
   /** The day in focus: the phone shows it alone, the grid shows its week. */
@@ -101,7 +101,7 @@ export default function Timetable() {
     const hour = grid.get(`${date} ${slot}`)
     if (!hour) return null
     const canBook = date >= today && hour.free > 0
-    const book = () => navigate(bookingLink(base, { date, time: slot, branch }))
+    const book = () => openBooking({ prefill: { date, time: slot }, branch })
     return (
       <div className="flex flex-col gap-1 min-h-11 h-full">
         {hour.running.map(r => (
@@ -268,6 +268,14 @@ export default function Timetable() {
               <a href={`tel:${open.client_phone}`} dir="ltr" className="block underline" style={{ textAlign: 'right' }}>{open.client_phone}</a>
             )}
             {open.notes && <p className="text-gray-500 whitespace-pre-wrap">{open.notes}</p>}
+            {(open.status === 'confirmed' || open.status === 'pending') && (
+              <Button
+                variant="outline" className="w-full"
+                onClick={() => { setOpen(null); openBooking({ target: open }) }}
+              >
+                تعديل الميعاد
+              </Button>
+            )}
             {open.client_id ? (
               <Link
                 to={`${base}/patients/${open.client_id}`}

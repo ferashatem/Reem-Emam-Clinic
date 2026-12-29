@@ -8,6 +8,7 @@ import { getDueFollowUps, getExpiringPackages, getUnsettledPackages } from '../.
 import { useAuth } from '../../context/AuthContext'
 import { useLoader } from '../../hooks/useLoader'
 import { useBasePath } from '../../hooks/useBasePath'
+import { useBookingDesk, useBookingsSaved } from '../../components/desk/bookingDesk'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
 import StatusBadge from '../../components/ui/StatusBadge'
@@ -50,7 +51,6 @@ async function loadExtras() {
 }
 
 const QUICK = [
-  { to: '/reservations?new=1', label: 'حجز جديد', icon: '➕' },
   { to: '/clinic-day', label: 'يوم العيادة', icon: '🩺' },
   { to: '/patients', label: 'ملف عميلة', icon: '👤' },
   { to: '/cash', label: 'تقفيل الدرج', icon: '🧾' },
@@ -65,10 +65,12 @@ const tones = {
 export default function Dashboard() {
   const { userProfile } = useAuth()
   const base = useBasePath()
+  const openBooking = useBookingDesk()
+  const saved = useBookingsSaved()
   const today = todayISO()
   const month = monthKey()
 
-  const { data, loading, error, reload } = useLoader(async () => {
+  const { data, error, reload } = useLoader(async () => {
     const [todays, payments, expenses, extras] = await Promise.all([
       getReservations({ date: today }),
       getPayments({ from: `${month}-01`, to: today }),
@@ -76,7 +78,7 @@ export default function Dashboard() {
       loadExtras(),
     ])
     return { todays, payments, expenses, extras }
-  }, [today])
+  }, [today, saved])
 
   const view = useMemo(() => {
     if (!data) return null
@@ -100,7 +102,7 @@ export default function Dashboard() {
   }, [data, today])
 
   if (error) return <ErrorState message={error} onRetry={reload} />
-  if (loading || !data || !view) return <LoadingBlock />
+  if (!data || !view) return <LoadingBlock />
 
   const { clients, failed } = data.extras
   const done = view.visits.filter(r => r.status === 'completed').length
@@ -110,6 +112,12 @@ export default function Dashboard() {
       <PageHeader title={`أهلاً ${userProfile?.name ?? ''} 🌸`} subtitle={formatDateAr(today)} />
 
       <nav aria-label="اختصارات" className="flex gap-2 overflow-x-auto pb-1 mb-5">
+        <button
+          type="button" onClick={() => openBooking()}
+          className="lg:hidden shrink-0 rounded-xl px-4 py-2.5 text-sm font-medium text-white" style={{ backgroundColor: C.primary }}
+        >
+          + حجز جديد
+        </button>
         {QUICK.map(q => (
           <Link
             key={q.to}

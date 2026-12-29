@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import {
@@ -11,7 +11,8 @@ import { useAuth } from '../../context/AuthContext'
 import { useLoader, messageFor } from '../../hooks/useLoader'
 import { useLiveReservations } from '../../hooks/useLiveReservations'
 import { useBasePath } from '../../hooks/useBasePath'
-import Modal from '../../components/ui/Modal'
+import { useBookingDesk, useBookingsSaved } from '../../components/desk/bookingDesk'
+import { useCancelBooking } from '../../components/desk/useCancelBooking'
 import PageHeader from '../../components/ui/PageHeader'
 import EmptyState from '../../components/ui/EmptyState'
 import StatusBadge from '../../components/ui/StatusBadge'
@@ -25,7 +26,7 @@ import SafetyAlerts from '../../components/clinical/SafetyAlerts'
 import TreatmentForm from '../../components/clinical/TreatmentForm'
 import CloseSessionSheet from '../../components/session/CloseSessionSheet'
 import { LoadingBlock, ErrorState } from '../../components/ui/Feedback'
-import { Button, Field, Input, Textarea } from '../../components/ui/Form'
+import { Input } from '../../components/ui/Form'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Box from '@mui/material/Box'
@@ -44,6 +45,7 @@ import PaymentsRounded from '@mui/icons-material/PaymentsRounded'
 import AccessTimeRounded from '@mui/icons-material/AccessTimeRounded'
 import LanguageRounded from '@mui/icons-material/LanguageRounded'
 import PhoneRounded from '@mui/icons-material/PhoneRounded'
+import EditCalendarRounded from '@mui/icons-material/EditCalendarRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import DescriptionRounded from '@mui/icons-material/DescriptionRounded'
 import FolderSharedRounded from '@mui/icons-material/FolderSharedRounded'
@@ -93,6 +95,8 @@ export default function ClinicDay() {
   const seesReports = role === 'admin' || role === 'super_admin'
   const base = useBasePath()
   const { confirm, dialog } = useConfirm()
+  const openBooking = useBookingDesk()
+  const saved = useBookingsSaved()
 
   const [params] = useSearchParams()
   const [date, setDate] = useState(todayISO())
@@ -218,7 +222,7 @@ export default function ClinicDay() {
       getClientPackages(clientId),
     ])
     return { clientId, client, visits, reports, payments, treatments, consents, packages }
-  }, [clientId, seesReports])
+  }, [clientId, seesReports, saved])
   // The loader still holds the last patient for a beat after switching: her
   // alerts must never show under somebody else's name.
   const patient = file.data?.clientId === clientId ? file.data : null
@@ -241,12 +245,11 @@ export default function ClinicDay() {
   }
 
   /** One status change at a time, with the same refusals everywhere. */
-  async function moveTo(r: Reservation, to: 'confirmed' | 'no_show' | 'cancelled', message: string, reason?: string) {
+  async function moveTo(r: Reservation, to: 'confirmed' | 'no_show', message: string) {
     setBusy(true)
     try {
-      await setReservationStatus({ id: r.id, to, reason, actor: userProfile })
+      await setReservationStatus({ id: r.id, to, actor: userProfile })
       toast.success(message)
-      setCancelling(null)
       day.reload()
       ledger.reload()
       file.reload()
@@ -278,7 +281,7 @@ export default function ClinicDay() {
     if (ok) await moveTo(r, 'no_show', 'اتسجلت إنها محضرتش')
   }
 
-  const [cancelling, setCancelling] = useState<Reservation | null>(null)
+  const { askCancel, cancelDialog } = useCancelBooking(file.reload)
   const [writing, setWriting] = useState<{ what: 'sheet' | 'medical' | 'consent' | 'report'; r: Reservation } | null>(null)
   const stopWriting = () => setWriting(null)
   const written = () => { setWriting(null); file.reload() }
@@ -295,7 +298,8 @@ export default function ClinicDay() {
         action={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <MuiButton
-              variant="contained" startIcon={<AddRounded />} component={Link} to={`${base}/reservations?new=1`}
+              variant="contained" startIcon={<AddRounded />}
+              onClick={() => openBooking({ prefill: { date }, branch: branch === 'all' ? null : branch })}
               sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
             >
               حجز جديد
@@ -490,7 +494,8 @@ export default function ClinicDay() {
                 onClose={() => setClosing(selected)}
                 onArrive={arrived => { void markArrived(selected, arrived) }}
                 onNoShow={() => { void markNoShow(selected) }}
-                onCancel={() => setCancelling(selected)}
+                onCancel={() => { void askCancel(selected) }}
+                onReschedule={() => openBooking({ target: selected })}
                 onRestore={() => { void moveTo(selected, 'confirmed', 'الحجز رجع ✅') }}
                 onWrite={what => setWriting({ what, r: selected })}
               />
@@ -512,12 +517,6 @@ export default function ClinicDay() {
         onSaved={() => { setClosing(null); day.reload(); ledger.reload(); file.reload() }}
       />
 
-      {cancelling && (
-        <CancelModal
-          reservation={cancelling} busy={busy} onClose={() => setCancelling(null)}
-          onSubmit={reason => moveTo(cancelling, 'cancelled', 'تم إلغاء الحجز', reason)}
-        />
-      )}
       {writing?.what === 'sheet' && (
         <TreatmentForm
           clientId={writing.r.client_id} clientName={writing.r.client_name || 'العميلة'} reservation={writing.r}
@@ -533,6 +532,7 @@ export default function ClinicDay() {
       {writing?.what === 'report' && (
         <ReportModal reservation={writing.r} onClose={stopWriting} onSaved={written} />
       )}
+      {cancelDialog}
       {dialog}
     </div>
   )
@@ -736,13 +736,14 @@ interface PanelProps {
   onArrive: (arrived: boolean) => void
   onNoShow: () => void
   onCancel: () => void
+  onReschedule: () => void
   onRestore: () => void
   onWrite: (what: 'sheet' | 'medical' | 'consent' | 'report') => void
 }
 
 function PatientPanel({
   r, service, turn, base, busy, isLaser, seesReports, error, onRetry, data,
-  onConfirm, onClose, onArrive, onNoShow, onCancel, onRestore, onWrite,
+  onConfirm, onClose, onArrive, onNoShow, onCancel, onReschedule, onRestore, onWrite,
 }: PanelProps) {
   const client = data?.client ?? null
   const priced = isPriced(r)
@@ -953,6 +954,11 @@ function PatientPanel({
           {/* The rest — needed now and then, so it stays quiet */}
           <Stack>
             <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+              {(open || r.status === 'pending') && (
+                <MuiButton variant="outlined" startIcon={<EditCalendarRounded />} disabled={busy} onClick={onReschedule}>
+                  تعديل الميعاد
+                </MuiButton>
+              )}
               {client && !isLaser && (
                 <MuiButton variant="outlined" disabled={busy} onClick={() => onWrite('consent')}>
                   {signed ? 'موافقة ✓' : 'موافقة'}
@@ -1026,32 +1032,6 @@ function Steps({ steps, busy }: { steps: Step[]; busy: boolean }) {
         )
       })}
     </ol>
-  )
-}
-
-// ─── Cancelling ──────────────────────────────────────────────────────────────
-
-function CancelModal({ reservation: r, busy, onClose, onSubmit }: {
-  reservation: Reservation; busy: boolean; onClose: () => void; onSubmit: (reason: string) => void
-}) {
-  const [reason, setReason] = useState('')
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    onSubmit(reason)
-  }
-  return (
-    <Modal open onClose={() => { if (!busy) onClose() }} title={`إلغاء حجز ${r.client_name ?? ''}`} width="max-w-sm">
-      <form onSubmit={submit} className="space-y-4">
-        <p className="text-sm text-gray-600">{formatDateAr(r.date)} · {formatTime(r.time)} — الميعاد هيفضى لحد تاني.</p>
-        <Field label="السبب" hint="اختياري — بيتسجل مع الإلغاء">
-          <Textarea aria-label="السبب" rows={2} maxLength={200} value={reason} onChange={e => setReason(e.target.value)} />
-        </Field>
-        <div className="flex gap-3">
-          <Button type="submit" variant="danger" loading={busy} className="flex-1">إلغاء الحجز</Button>
-          <Button type="button" variant="outline" disabled={busy} className="flex-1" onClick={onClose}>رجوع</Button>
-        </div>
-      </form>
-    </Modal>
   )
 }
 

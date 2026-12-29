@@ -1,38 +1,39 @@
 import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import toast from 'react-hot-toast'
-import { createClient, getClientByPhone, getClients } from '../../services/firestore'
+import { createClient, getClientByPhone, getClients, getReservationsByClient } from '../../services/firestore'
 import { saveBooking } from '../../services/booking'
 import { getPublicSettings } from '../../services/settings'
 import { ClinicError } from '../../services/core'
 import { useAuth } from '../../context/AuthContext'
 import { messageFor, useLoader } from '../../hooks/useLoader'
+import { useLiveReservations } from '../../hooks/useLiveReservations'
 import { useConfirm } from '../ui/ConfirmDialog'
 import Modal from '../ui/Modal'
 import { Button, Field, Input, Select, Textarea } from '../ui/Form'
+import { useGuardedClose } from '../clinical/useGuardedClose'
 import ClientPicker from './ClientPicker'
 import type { BookingPrefill } from './bookingLink'
-import { bookingWarnings, checkBookingForm, offeredServices } from './bookingRules'
+import { bookingWarnings, checkBookingForm, lastBookedService, offeredServices, visitsAhead } from './bookingRules'
 import type { BookingValues, FormErrors } from './bookingRules'
 import { safetyAlerts, stopAlerts } from '../../utils/clinical'
-import { formatMoney, formatTime, todayISO } from '../../utils/formatters'
+import { formatDateShort, formatMoney, formatTime, todayISO } from '../../utils/formatters'
 import { addDaysISO } from '../../utils/deskQueues'
 import { priceOf } from '../../utils/pricing'
 import { groupServices, optionsOf, pricedService, sessionMinutes } from '../../utils/services'
 import { CLINIC_SLOTS, fitsAt, isSlotPast, slotOf, slotUsage } from '../../utils/slots'
 import { BRANCH_INFO, branchOf, reservationsOfBranch } from '../../utils/branches'
-import { normalizeDigits, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
+import { isISODate, normalizeDigits, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
 import type { Branch, Client, Reservation, Service } from '../../types'
 
 interface Props {
   /** The booking being edited, or null for a new one. */
   target: Reservation | null
-  prefill?: BookingPrefill | null
+  prefill?: Partial<BookingPrefill> | null
   /** Narrows what can be booked to one line, when the screen is on one. */
   branch: Branch | null
   /** Every service, hidden ones included — an old booking may still use one. */
   services: Service[]
-  reservations: Reservation[]
   onClose: () => void
   onSaved: () => void
 }
@@ -46,7 +47,7 @@ const QUICK_DAYS = [['النهاردة', 0], ['بكرة', 1], ['بعد أسبو�
  * Mount it fresh for every opening: its state starts from the props.
  */
 export default function BookingFormModal({
-  target, prefill, branch, services, reservations, onClose, onSaved,
+  target, prefill, branch, services, onClose, onSaved,
 }: Props) {
   const { userProfile } = useAuth()
   const { confirm, dialog } = useConfirm()
@@ -77,7 +78,7 @@ export default function BookingFormModal({
     }
     const wanted = services.find(s => s.id === prefill?.serviceId && s.is_active === true)
     return {
-      mode: prefill?.phone && !prefill.clientId ? 'new' : 'picker',
+      mode: (prefill?.phone || prefill?.name) && !prefill.clientId ? 'new' : 'picker',
       clientId: prefill?.clientId ?? '',
       name: prefill?.name ?? '',
       phone: prefill?.phone ?? '',
@@ -91,8 +92,18 @@ export default function BookingFormModal({
   const [saving, setSaving] = useState(false)
   // State lands a render late; two quick taps would both get through on it.
   const busy = useRef(false)
+  const [dirty, setDirty] = useState(false)
+  const guarded = useGuardedClose(dirty, saving, onClose)
+
+  /**
+   * Only the day being booked: it holds everything the hours and the warnings
+   * need, and it stays live, so an hour taken on another screen greys out here.
+   */
+  const day = useLiveReservations({ date: isISODate(values.date) ? values.date : todayISO() })
+  const reservations = useMemo(() => day.data ?? [], [day.data])
 
   function set(patch: Partial<BookingValues>) {
+    setDirty(true)
     setValues(v => ({ ...v, ...patch }))
     setErrors(e => {
       const next = { ...e }
@@ -114,6 +125,14 @@ export default function BookingFormModal({
   const samePhone = values.mode === 'new' && validateEgyptianPhone(values.phone)
     ? clients?.find(c => c.phone === normalizePhone(values.phone)) ?? null
     : null
+
+  /** What she had before and what she already has coming. Only a help: it may fail quietly. */
+  const past = useLoader(async () => values.clientId
+    ? { clientId: values.clientId, rows: await getReservationsByClient(values.clientId).catch(() => []) }
+    : null, [values.clientId])
+  const history = past.data?.clientId === values.clientId ? past.data.rows : []
+  const ahead = target ? [] : visitsAhead(history)
+  const usual = target || values.mainId ? null : lastBookedService(history, services, branch)
 
   // ─── What ─────────────────────────────────────────────────────────────────
   const offered = useMemo(
@@ -245,7 +264,7 @@ export default function BookingFormModal({
       <Modal
         open
         // Escape reaches this one too while the question above it is open.
-        onClose={() => { if (!busy.current) onClose() }}
+        onClose={() => { if (!busy.current) void guarded.close() }}
         title={target ? 'تعديل الحجز' : 'حجز جديد'}
         width="max-w-xl"
       >
@@ -331,6 +350,12 @@ export default function BookingFormModal({
             </div>
           )}
 
+          {ahead.length > 0 && (
+            <Note tone="info">
+              <strong>عندها ميعاد جاي: </strong>
+              {ahead.slice(0, 3).map(r => `${formatDateShort(r.date)} ${formatTime(r.time)} (${r.service_name || 'خدمة'})`).join('، ')}
+            </Note>
+          )}
           {alerts.length > 0 && (
             <Note tone="stop">
               <strong className="block mb-1">⛔ بلّغي الدكتورة قبل الجلسة</strong>
@@ -356,6 +381,16 @@ export default function BookingFormModal({
                   الخدمة المحجوزة «{target?.service_name || 'غير معروفة'}» اتمسحت من القايمة — اختاري بديل ليها عشان تحفظي.
                 </Note>
               </div>
+            )}
+            {usual && (
+              <button
+                type="button"
+                onClick={() => set({ mainId: usual.parent_id || usual.id, optionId: usual.parent_id ? usual.id : '' })}
+                className="w-full text-start rounded-xl border border-dashed px-4 py-2.5 mb-2 text-sm font-medium"
+                style={{ borderColor: C.primary, color: C.primary, backgroundColor: C.bg }}
+              >
+                ↺ زي آخر مرة: {usual.parent_id ? `${services.find(s => s.id === usual.parent_id)?.name ?? ''} — ` : ''}{usual.name}
+              </button>
             )}
             <Select
               value={values.mainId}
@@ -388,7 +423,7 @@ export default function BookingFormModal({
             </Field>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-5">
             <Field label="التاريخ" required error={errors.date}>
               <Input
                 type="date" value={values.date}
@@ -417,25 +452,33 @@ export default function BookingFormModal({
               label="الوقت" required error={errors.time}
               hint={!values.date
                 ? 'اختاري التاريخ الأول'
+                : day.loading ? 'بنشوف المواعيد الفاضية...'
+                : day.error ? 'معرفناش نجيب مواعيد اليوم — الحجز هيتراجع وقت الحفظ'
                 : freeCount > 0
                   ? `${freeCount} معاد فاضي — العيادة من ٩ ص لـ ٩ م`
                   : 'مفيش معاد فاضي لسه مجاش في اليوم ده'}
             >
-              <Select
-                value={values.time}
-                onChange={e => set({ time: e.target.value })}
-                invalid={!!errors.time}
-              >
-                <option value="">اختاري المعاد...</option>
-                {slots.map(({ slot, full, started }) => (
-                  <option
-                    key={slot} value={slot} disabled={full}
-                    style={full ? { color: '#C0392B' } : undefined}
-                  >
-                    {formatTime(slot)}{full ? ' — مليانة' : started ? ' — بدأت' : ''}
-                  </option>
-                ))}
-              </Select>
+              <div role="group" aria-label="الوقت" className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                {slots.map(({ slot, full, started }) => {
+                  const on = values.time === slot
+                  return (
+                    <button
+                      key={slot} type="button" aria-pressed={on}
+                      disabled={!values.date || day.loading || (full && !on)}
+                      onClick={() => set({ time: slot })}
+                      className="rounded-xl border px-1 py-2 text-sm font-medium leading-tight transition-colors disabled:cursor-not-allowed"
+                      style={on
+                        ? { backgroundColor: full ? C.red : C.primary, borderColor: full ? C.red : C.primary, color: '#fff' }
+                        : full
+                          ? { backgroundColor: '#F3F4F6', borderColor: '#E5E7EB', color: '#6B7280' }
+                          : { borderColor: errors.time ? '#ef4444' : C.primarySoft, color: started ? '#6B7280' : C.text }}
+                    >
+                      {formatTime(slot)}
+                      {(full || started) && <span className="block text-[11px] font-normal">{full ? 'مليانة' : 'بدأت'}</span>}
+                    </button>
+                  )
+                })}
+              </div>
             </Field>
           </div>
 
@@ -460,13 +503,14 @@ export default function BookingFormModal({
             <Button type="submit" loading={saving} className="flex-1">
               {target ? 'حفظ التعديل' : 'إضافة الحجز'}
             </Button>
-            <Button type="button" variant="outline" className="flex-1" disabled={saving} onClick={onClose}>
+            <Button type="button" variant="outline" className="flex-1" disabled={saving} onClick={() => { void guarded.close() }}>
               رجوع
             </Button>
           </div>
         </form>
       </Modal>
       {dialog}
+      {guarded.dialog}
     </>
   )
 }

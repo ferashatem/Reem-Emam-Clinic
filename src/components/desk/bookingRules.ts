@@ -1,10 +1,11 @@
+import { branchOf } from '../../utils/branches'
 import { closedReason } from '../../utils/closedDays'
 import { addDaysISO } from '../../utils/deskQueues'
 import { formatTime, todayISO } from '../../utils/formatters'
 import { isSlotPast } from '../../utils/slots'
 import { isLive } from '../../utils/status'
 import { isISODate, isTimeHM, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
-import type { PublicSettings, Reservation, Service } from '../../types'
+import type { Branch, PublicSettings, Reservation, Service } from '../../types'
 
 export interface BookingValues {
   /** A file, a new patient, or a website request that has no file yet. */
@@ -99,4 +100,25 @@ export function bookingWarnings({ values: v, target, reservations, settings }: {
     }
   }
   return out
+}
+
+/** What she had last, if it can still be booked — newest first is how `rows` arrive. */
+export function lastBookedService(rows: Reservation[], services: Service[], branch: Branch | null): Service | null {
+  for (const r of rows) {
+    if (!isLive(r)) continue
+    const service = services.find(s => s.id === r.service_id)
+    if (service?.is_active !== true || (branch && branchOf(service, services) !== branch)) continue
+    const parent = service.parent_id ? services.find(s => s.id === service.parent_id) : null
+    if (service.parent_id && parent?.is_active !== true) continue
+    return service
+  }
+  return null
+}
+
+/** Visits still ahead of her, soonest first, so nobody books her twice by mistake. */
+export function visitsAhead(rows: Reservation[], exceptId?: string): Reservation[] {
+  const today = todayISO()
+  return rows
+    .filter(r => r.id !== exceptId && r.date >= today && (r.status === 'confirmed' || r.status === 'pending'))
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
 }

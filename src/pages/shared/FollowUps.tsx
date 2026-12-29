@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { getClinicSettings } from '../../services/firestore'
 import { confirmReservation } from '../../services/booking'
@@ -8,7 +7,6 @@ import {
   watchFollowedNoShows, watchOpenFollowUps,
 } from '../../services/followups'
 import { useAuth } from '../../context/AuthContext'
-import { useBasePath } from '../../hooks/useBasePath'
 import { useLiveReservations } from '../../hooks/useLiveReservations'
 import { messageFor, useLoader } from '../../hooks/useLoader'
 import PageHeader from '../../components/ui/PageHeader'
@@ -22,7 +20,7 @@ import { useConfirm } from '../../components/ui/ConfirmDialog'
 import FollowUpFormModal from '../../components/desk/FollowUpFormModal'
 import MessageRow from '../../components/desk/MessageRow'
 import ReasonDialog from '../../components/desk/ReasonDialog'
-import { bookingLink } from '../../components/desk/bookingLink'
+import { useBookingDesk } from '../../components/desk/bookingDesk'
 import {
   addDaysISO, missedWithoutReturn, nextBookings, remindersFor, reviewCandidates, splitDue, wasReminded,
 } from '../../utils/deskQueues'
@@ -68,7 +66,7 @@ function useFollowUps(since: string) {
 
 export default function FollowUps() {
   const { userProfile } = useAuth()
-  const base = useBasePath()
+  const openBooking = useBookingDesk()
   const { confirm, dialog } = useConfirm()
   const today = todayISO()
   const since = addDaysISO(today, -MISSED_DAYS)
@@ -187,7 +185,7 @@ export default function FollowUps() {
         busy={!!busyId}
         onOpened={() => opened(f.id, () => markFollowUpContacted(f.id, !!f.contacted_at))}
       >
-        <BookLink to={bookingLink(base, { clientId: f.client_id })} />
+        <Button size="sm" variant="outline" onClick={() => openBooking({ prefill: { clientId: f.client_id } })}>احجزي</Button>
         <Button size="sm" variant="outline" disabled={!!busyId} onClick={() => finish(f)}>تم</Button>
         <Button size="sm" variant="ghost" disabled={!!busyId} onClick={() => setDismissing(f)}>تجاهل</Button>
       </MessageRow>
@@ -252,7 +250,12 @@ export default function FollowUps() {
               >
                 افتحي متابعة
               </Button>
-              <BookLink to={bookingLink(base, { clientId: r.client_id, branch: branchOfReservation(r), serviceId: r.service_id })} />
+              <Button
+                size="sm" variant="outline"
+                onClick={() => openBooking({ prefill: { clientId: r.client_id, serviceId: r.service_id }, branch: branchOfReservation(r) })}
+              >
+                احجزي
+              </Button>
             </MessageRow>
           ))}
         </List>
@@ -368,17 +371,5 @@ function Tag({ bg, color, children }: { bg: string; color: string; children: Rea
     <span className="px-2 py-0.5 rounded-full text-xs font-medium" style={{ backgroundColor: bg, color }}>
       {children}
     </span>
-  )
-}
-
-function BookLink({ to }: { to: string }) {
-  return (
-    <Link
-      to={to}
-      className="px-3 py-2 rounded-xl text-xs font-medium border bg-white"
-      style={{ borderColor: C.primarySoft, color: C.primary }}
-    >
-      احجزي
-    </Link>
   )
 }

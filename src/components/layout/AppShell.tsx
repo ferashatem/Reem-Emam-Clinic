@@ -7,6 +7,10 @@ import { signOut } from '../../services/auth'
 import { useLiveReservations } from '../../hooks/useLiveReservations'
 import { useConfirm } from '../ui/ConfirmDialog'
 import Modal from '../ui/Modal'
+import { BookingDeskProvider } from '../desk/BookingDeskProvider'
+import { useBookingDesk } from '../desk/bookingDesk'
+import QuickSearch from './QuickSearch'
+import { forgetClients, useSearchKey } from './clientSearch'
 import { GUIDE_URL, helpFor } from './help'
 import MuiProvider from '../../theme/mui'
 import { C } from '../../theme'
@@ -49,7 +53,11 @@ function savedGroups(): string[] {
  * Desktop: fixed sidebar. Mobile: top bar + slide-in drawer, plus a bottom bar
  * for the first four links so the common actions stay one tap away.
  */
-export default function AppShell({ roleLabel, links }: Props) {
+export default function AppShell(props: Props) {
+  return <BookingDeskProvider><Shell {...props} /></BookingDeskProvider>
+}
+
+function Shell({ roleLabel, links }: Props) {
   useInternalScreen()
   const { userProfile } = useAuth()
   const navigate = useNavigate()
@@ -57,6 +65,11 @@ export default function AppShell({ roleLabel, links }: Props) {
   const { confirm, dialog } = useConfirm()
   const { pathname } = useLocation()
   const [helpOpen, setHelpOpen] = useState(false)
+  const openBooking = useBookingDesk()
+  const [searching, setSearching] = useState(false)
+  const openSearch = useCallback(() => { setDrawerOpen(false); setSearching(true) }, [])
+  const closeSearch = useCallback(() => setSearching(false), [])
+  useSearchKey(openSearch)
   const closeHelp = useCallback(() => setHelpOpen(false), [])
   const help = helpFor(pathname)
   const [openGroups, setOpenGroups] = useState(savedGroups)
@@ -98,6 +111,7 @@ export default function AppShell({ roleLabel, links }: Props) {
     if (!ok) return
     try {
       await signOut()
+      forgetClients()
       toast.success('تم تسجيل الخروج')
       navigate('/login')
     } catch {
@@ -116,6 +130,26 @@ export default function AppShell({ roleLabel, links }: Props) {
         <p className="font-bold text-sm truncate" style={{ color: C.primary }}>ريم غلو هاوس</p>
         <p className="text-xs text-gray-400 truncate">{roleLabel}</p>
       </div>
+    </div>
+  )
+
+  /** The two things asked for from every screen. */
+  const quick = (
+    <div className="px-4 pt-4 space-y-2">
+      <button
+        type="button" onClick={() => { setDrawerOpen(false); openBooking() }}
+        className="w-full rounded-xl px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.primary }}
+      >
+        + حجز جديد
+      </button>
+      <button
+        type="button" onClick={openSearch}
+        className="w-full flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm text-gray-600 bg-white"
+        style={{ borderColor: C.primarySoft }}
+      >
+        <span aria-hidden>🔎</span> بحث عن عميلة
+        <kbd className="hidden lg:inline ms-auto text-[11px] text-gray-500 font-sans" dir="ltr">Ctrl K</kbd>
+      </button>
     </div>
   )
 
@@ -188,6 +222,7 @@ export default function AppShell({ roleLabel, links }: Props) {
         {/* Desktop sidebar */}
         <aside className="hidden lg:flex w-64 shrink-0 bg-white border-l flex-col sticky top-0 h-screen" style={{ borderColor: C.primarySoft }}>
           <div className="p-6 border-b" style={{ borderColor: C.primarySoft }}>{brand}</div>
+          {quick}
           {navFor()}
           {account}
         </aside>
@@ -207,6 +242,7 @@ export default function AppShell({ roleLabel, links }: Props) {
                   ✕
                 </button>
               </div>
+              {quick}
               {navFor(() => setDrawerOpen(false))}
               {account}
             </aside>
@@ -228,13 +264,22 @@ export default function AppShell({ roleLabel, links }: Props) {
               ☰
             </button>
             <span className="font-bold text-sm truncate" style={{ color: C.primary }}>ريم غلو هاوس</span>
-            <button
-              onClick={() => setHelpOpen(true)}
-              className="shrink-0 h-10 px-3 rounded-xl text-sm font-semibold"
-              style={{ backgroundColor: C.bg, color: C.primary }}
-            >
-              مساعدة
-            </button>
+            <div className="shrink-0 flex gap-2">
+              <button
+                onClick={openSearch} aria-label="بحث عن عميلة"
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-lg"
+                style={{ backgroundColor: C.bg }}
+              >
+                🔎
+              </button>
+              <button
+                onClick={() => setHelpOpen(true)}
+                className="h-10 px-3 rounded-xl text-sm font-semibold"
+                style={{ backgroundColor: C.bg, color: C.primary }}
+              >
+                مساعدة
+              </button>
+            </div>
           </header>
 
           {!online && (
@@ -300,6 +345,7 @@ export default function AppShell({ roleLabel, links }: Props) {
             📖 دليل الاستخدام الكامل (PDF)
           </a>
         </Modal>
+        {searching && <QuickSearch onClose={closeSearch} />}
         {dialog}
       </div>
     </MuiProvider>

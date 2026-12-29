@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { getAdmins, getServices } from '../../services/firestore'
 import { getTreatmentsByClient } from '../../services/clinical'
@@ -9,9 +8,8 @@ import {
 } from '../../services/payments'
 import type { ReceiptSource } from '../../services/receipts'
 import { useAuth } from '../../context/AuthContext'
-import { useBasePath } from '../../hooks/useBasePath'
 import { messageFor, useLoader } from '../../hooks/useLoader'
-import { bookingLink } from '../desk/bookingLink'
+import { useBookingDesk } from '../desk/bookingDesk'
 import { useConfirm } from '../ui/ConfirmDialog'
 import Modal from '../ui/Modal'
 import { LoadingBlock } from '../ui/Feedback'
@@ -78,8 +76,7 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<{ message: string; receipt: ReceiptSource; next?: Saved['next'] } | null>(null)
-  const navigate = useNavigate()
-  const base = useBasePath()
+  const openBooking = useBookingDesk()
 
   const isPartner = role === 'admin' || role === 'super_admin'
   const stage = stageOf(r, role)
@@ -118,9 +115,10 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
 
   function bookNext() {
     onSaved()
-    navigate(bookingLink(base, {
-      clientId: r.client_id, serviceId: r.service_id, branch: branchOfReservation(r), date: saved?.next?.date,
-    }))
+    openBooking({
+      prefill: { clientId: r.client_id, serviceId: r.service_id, date: saved?.next?.date },
+      branch: branchOfReservation(r),
+    })
   }
 
   const panel: PanelProps = { r, save, saving, ask, onBack: close }
