@@ -765,9 +765,9 @@ function PatientPanel({
   const open = r.status === 'confirmed'
   const happened = open || r.status === 'completed'
   const started = r.date <= todayISO()
-  // Repricing a closed session is the partners' call, and one taken out of a
-  // package has no price to change.
-  const canClose = started && (open || (r.status === 'completed' && (due > 0 || (seesReports && !r.package_id))))
+  // Correcting a closed session is the partners' call — one taken out of a
+  // package included: reopening it is what gives the package its session back.
+  const canClose = started && (open || (r.status === 'completed' && (due > 0 || seesReports)))
 
   // The order the work is done in. Nothing here blocks the next one: the
   // doctor may have her reasons, so an undone step is marked, not enforced.

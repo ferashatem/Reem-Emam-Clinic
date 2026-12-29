@@ -135,7 +135,7 @@ export async function createClient(input: DocumentData) {
 const COPIES_FROM_DAYS = 60
 
 /**
- * Her name and number are copied onto each booking and follow-up, and that copy
+ * Her name and number are copied onto each booking, follow-up and package, and that copy
  * is what a WhatsApp message goes to. So a corrected number is carried to every
  * one still in use. Returns how many could not be brought along.
  */
@@ -150,7 +150,9 @@ export async function updateClient(id: string, input: Partial<DocumentData>): Pr
   if (keys.length === 0) return 0
 
   const mine = (name: string) => getDocs(query(collection(db, name), where('client_id', '==', id)))
-  const [bookings, followUps] = await Promise.all([mine('reservations'), mine('follow_ups')])
+  const [bookings, followUps, packages] = await Promise.all([
+    mine('reservations'), mine('follow_ups'), mine('client_packages'),
+  ])
   const recent = daysAgo(COPIES_FROM_DAYS)
   const stale = [
     ...bookings.docs.filter(d => {
@@ -158,9 +160,17 @@ export async function updateClient(id: string, input: Partial<DocumentData>): Pr
       return r.deleted_at == null && (['pending', 'confirmed'].includes(r.status) || (r.date ?? '') >= recent)
     }),
     ...followUps.docs.filter(d => d.data().status === 'open'),
-  ].filter(d => keys.some(k => d.data()[k] !== copy[k]))
+  ].filter(d => keys.some(k => d.data()[k] !== copy[k])).map(d => ({ ref: d.ref, patch: copy }))
+  // A package carries her name only — it's what the list and its receipts print.
+  if ('client_name' in copy) {
+    for (const d of packages.docs) {
+      if (d.data().client_name !== copy.client_name) {
+        stale.push({ ref: d.ref, patch: { client_name: copy.client_name } })
+      }
+    }
+  }
   // One at a time on purpose: an old booking the rules refuse must not undo the rest.
-  const done = await Promise.allSettled(stale.map(d => updateDoc(d.ref, copy)))
+  const done = await Promise.allSettled(stale.map(d => updateDoc(d.ref, d.patch)))
   return done.filter(r => r.status === 'rejected').length
 }
 
@@ -420,6 +430,8 @@ export async function softDeleteExpense(id: string, actorIn?: Actor | null) {
   const ref = doc(db, 'expenses', id)
   const before = (await getDoc(ref)).data() as Expense | undefined
   ensure(before && !before.deleted_at, 'المصروف ده مش موجود')
+  // The day's count still names this amount; dropped here, the two would disagree.
+  ensure(!before.cash_closing_id, 'المصروف ده جاي من تقفيل الدرج — شيليه من «تقفيل الدرج» بالتصحيح')
   await assertOpen(before.date, asBranch(before.branch))
   return runTransaction(db, async tx => {
     const fresh = (await tx.get(ref)).data() as Expense | undefined

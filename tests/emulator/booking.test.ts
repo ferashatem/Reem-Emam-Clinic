@@ -97,6 +97,16 @@ describe('the desk', () => {
   })
 })
 
+describe('a deposit already paid', () => {
+  it('keeps the booking off a service cheaper than it', async () => {
+    await seedBooking('b', { service_id: 'hour', duration_minutes: 60, date: DAY, paid_amount: 900, payment_status: 'partial' })
+    await expect(book({ id: 'b' })).rejects.toThrow(/أكبر من سعر الخدمة/)
+    // Moving the same one, or going to a dearer one, is nobody's problem.
+    await book({ id: 'b', serviceId: 'hour', time: '13:00' })
+    await book({ id: 'b', serviceId: 'long', time: '13:00' })
+  })
+})
+
 describe('the website', () => {
   it('sends a request that claims its hour, and the desk confirms it into a file', async () => {
     await login(null)

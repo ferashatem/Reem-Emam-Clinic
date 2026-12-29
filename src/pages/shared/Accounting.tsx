@@ -657,13 +657,14 @@ export default function Accounting() {
                               <td className="px-3 py-3">
                                 {!locked && <div className="flex gap-1.5 justify-end">
                                   <Button size="sm" variant="outline" onClick={() => openExpense(e)}>تعديل</Button>
-                                  <Button
+                                  {/* Paid out of the drawer: it's taken off by correcting that day's count. */}
+                                  {!e.cash_closing_id && <Button
                                     size="sm" variant="outline"
                                     onClick={() => handleDeleteExpense(e)}
                                     style={{ borderColor: '#FECACA', color: C.red }}
                                   >
                                     مسح
-                                  </Button>
+                                  </Button>}
                                 </div>}
                               </td>
                             </tr>

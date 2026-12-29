@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { collection, doc, getDocs, updateDoc, writeBatch } from 'firebase/firestore'
 import { db } from '../../src/services/firebase'
-import { getExpenses, updateExpense } from '../../src/services/firestore'
+import { getExpenses, softDeleteExpense, updateExpense } from '../../src/services/firestore'
 import { cashClosingId, getCashDay, getRecentCashClosings, saveCashClosing } from '../../src/services/cash'
 import { closeSession, createPayment, refundReservation, voidPayment } from '../../src/services/payments'
 import { cancelPackage, sellPackage } from '../../src/services/packages'
@@ -161,6 +161,16 @@ describe('money taken out of the drawer', () => {
     await updateExpense(`cash_${today}`, { title: 'مياه', amount: '50', date: today, branch: 'laser' })
   })
 
+  it('is not deleted from the books behind the count, and an old deleted one comes back', async () => {
+    await spent(50, 'مياه')
+    await login('doctor')
+    await expect(softDeleteExpense(`cash_${today}`)).rejects.toThrow(/تقفيل الدرج/)
+    // Struck out before that was refused: the next correction must not lose the money.
+    await updateDoc(doc(db, id), { deleted_at: new Date() })
+    await spent(80, 'مياه', { correct: { reason: 'مراجعة' } })
+    expect((await getExpenses()).map(e => e.amount)).toEqual([80])
+  })
+
   it('a signed-off month takes no more spending, but its drawer still closes', async () => {
     const d = new Date(); d.setDate(0)
     const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -210,6 +220,25 @@ describe('opening balance and history', () => {
     expect((await getCashDay(today, 'laser')).previous?.counted_cash).toBe(222)
     expect((await getCashDay(daysAgo(2), 'laser')).previous?.counted_cash).toBe(111)
     expect((await getRecentCashClosings('laser')).map(c => c.counted_cash)).toEqual([222, 111])
+  })
+})
+
+describe('days nobody counted', () => {
+  it('names each one that took cash, in its own branch, until it is closed', async () => {
+    await login('doctor')
+    await count({ date: daysAgo(4), opening: 0, counted: 0 })
+    await seedBooking('r1', { date: daysAgo(3) })
+    await seedBooking('k1', { service_id: 'consult', branch: 'consult', date: daysAgo(2) })
+    await createPayment({ reservation_id: 'r1', ...cash(300), date: daysAgo(3) })
+    await createPayment({ reservation_id: 'r1', amount: 50, method: 'card', date: daysAgo(2) })
+    await createPayment({ reservation_id: 'k1', ...cash(100), date: daysAgo(2) })
+
+    expect((await getCashDay(today, 'laser')).skipped).toEqual([{ date: daysAgo(3), cash: 300 }])
+    // Never counted at all: nothing to be behind on.
+    expect((await getCashDay(today, 'consult')).skipped).toEqual([])
+
+    await count({ date: daysAgo(3), opening: 0, counted: 300 })
+    expect(await getCashDay(today, 'laser')).toMatchObject({ skipped: [], previous: { counted_cash: 300 } })
   })
 })
 

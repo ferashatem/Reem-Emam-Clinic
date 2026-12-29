@@ -118,12 +118,30 @@ export default function CashDrawer() {
             day.error ? <ErrorState message={day.error} onRetry={day.reload} /> : <LoadingBlock />
           ) : (
             // Stays up while it refreshes, so what she counted isn't wiped.
+            <>
+            {!current.closing && current.skipped.length > 0 && (
+              <div className="mb-4">
+                <Notice tone="warn">
+                  <p>
+                    في أيام قبل كده فيها كاش ومتقفلتش، فالكاش بتاعها هيظهر هنا «زيادة» — اقفليها بالترتيب الأول:
+                  </p>
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    {current.skipped.map(d => (
+                      <Button key={d.date} type="button" size="sm" variant="outline" onClick={() => setDate(d.date)}>
+                        {formatDateShort(d.date)} · {signed(d.cash)}
+                      </Button>
+                    ))}
+                  </div>
+                </Notice>
+              </div>
+            )}
             <DrawerDay
               // A save changes the closing underneath, so the form starts over.
               key={`${key}|${current.closing?.closed_at?.seconds ?? 0}|${current.closing?.corrected_at?.seconds ?? 0}`}
               date={date} branch={branch} day={current} canCorrect={role === 'admin' || role === 'super_admin'}
               onChanged={reload}
             />
+            </>
           )}
         </section>
 

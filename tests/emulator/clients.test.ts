@@ -32,6 +32,16 @@ describe('correcting a number', () => {
     expect(await phoneOn('reservations/other')).toBe('+201111111111')
   })
 
+  it('puts the new name on her packages, and touches nothing else on them', async () => {
+    const pkg = {
+      client_id: SARA.id, client_name: SARA.name, name: 'ست جلسات', branch: 'laser', service_ids: ['laser'],
+      sessions_total: 6, sessions_used: 2, price: 3000, paid_amount: 1000, status: 'active', deleted_at: null,
+    }
+    await seed('client_packages/k', pkg)
+    expect(await updateClient(SARA.id, { name: 'سارة علي', phone: '01512345678' })).toBe(0)
+    expect(await peek('client_packages/k')).toEqual({ ...pkg, client_name: 'سارة علي' })
+  })
+
   it('changes nothing when the number belongs to somebody else', async () => {
     await seed('clients/mona', { name: 'منى', phone: '+201111111111', deleted_at: null })
     await seedBooking('next', { date: inDays(3), client_phone: SARA.phone })

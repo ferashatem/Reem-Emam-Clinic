@@ -115,6 +115,27 @@ describe('saveTreatment', () => {
   })
 })
 
+describe('the reminder an earlier sheet left', () => {
+  const past = inDays(-30)
+  const status = async (id: string) => (await peek(`follow_ups/treatment_${id}`))?.status
+  beforeEach(async () => {
+    await seedBooking('old', { date: past })
+    await seedBooking('legs', { date: past, time: '12:00' })
+    await saveTreatment(sheet({ reservationId: 'old', date: past, next_session_days: 28 }))
+    await saveTreatment(sheet({ reservationId: 'legs', date: past, next_session_days: 28, areas: [{ area: 'الساقين' }] }))
+  })
+
+  it('is done once she comes for the same areas, and the others stay open', async () => {
+    await saveTreatment(sheet({ next_session_days: 30 }))
+    expect([await status('old'), await status('legs'), await status('r1')]).toEqual(['done', 'open', 'open'])
+  })
+
+  it('stays when only some of its areas were treated', async () => {
+    await saveTreatment(sheet({ areas: [{ area: 'الإبط' }] }))
+    expect(await status('old')).toBe('open')
+  })
+})
+
 describe('editing a sheet', () => {
   const shots = (n: number) => ({ areas: [{ area: 'الإبط', shots: n }] })
 

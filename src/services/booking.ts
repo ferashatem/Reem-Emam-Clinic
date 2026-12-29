@@ -9,7 +9,7 @@ import { getPublicSettings } from './settings'
 import { branchOf, branchOfReservation, reservationsOfBranch } from '../utils/branches'
 import { closedReason } from '../utils/closedDays'
 import { formatDateShort, formatMoney, formatTime, toNumber, todayISO } from '../utils/formatters'
-import { serviceLabel, sessionMinutes } from '../utils/services'
+import { fixedPrice, serviceLabel, sessionMinutes } from '../utils/services'
 import {
   CLINIC_SLOTS, SLOT_MINUTES, fitsAt, fitsInSlot, freeMinutes, hoursHeld, isSlotPast, slotOf, slotUsage, takenSlots,
 } from '../utils/slots'
@@ -164,6 +164,12 @@ export async function saveBooking(input: BookingInput): Promise<string> {
   ensure(
     !existing || toNumber(existing.paid_amount) === 0 || branchOfReservation(existing, services) === branch,
     'مدفوع على الحجز ده عربون في الفرع التاني — مينفعش يتنقل'
+  )
+  // The same ceiling a deposit is taken under: past it the session can't be closed.
+  const price = fixedPrice(service, services)
+  ensure(
+    !existing || existing.service_id === service.id || price <= 0 || toNumber(existing.paid_amount) <= price,
+    `مدفوع عربون ${formatMoney(existing?.paid_amount)} وده أكبر من سعر الخدمة دي (${formatMoney(price)}) — الشريكة ترجّع الفرق الأول`
   )
 
   const fields = {

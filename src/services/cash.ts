@@ -54,6 +54,15 @@ export interface CashDay {
   closing: CashClosingRecord | null
   /** The last count before this day — what the drawer should have opened with. */
   previous: CashClosingRecord | null
+  /** Days since that count whose cash nobody counted. It is in the drawer, but in no opening figure. */
+  skipped: { date: string; cash: number }[]
+}
+
+/** Net cash per day, leaving out the days that come to nothing. */
+export function cashByDay(payments: Payment[], branch: Branch): { date: string; cash: number }[] {
+  return [...new Set(payments.map(p => p.date))].sort()
+    .map(date => ({ date, cash: systemCash(payments.filter(p => p.date === date), branch) }))
+    .filter(d => d.cash !== 0)
 }
 
 export async function getCashDay(date: string, branch: Branch): Promise<CashDay> {
@@ -63,10 +72,17 @@ export async function getCashDay(date: string, branch: Branch): Promise<CashDay>
     getDoc(doc(db, 'cash_closings', cashClosingId(date, branch))),
     closingsBefore(date, branch, 60),
   ])
+  const previous = before[0] ?? null
+  // With no count at all behind it, the drawer is only starting to be used.
+  const between = previous
+    ? (await getPayments({ from: previous.date, to: date, branch }))
+      .filter(p => p.date > previous.date && p.date < date)
+    : []
   return {
     system: systemCash(payments, branch),
     closing: snap.exists() ? toRecord(snap) : null,
-    previous: before[0] ?? null,
+    previous,
+    skipped: cashByDay(between, branch),
   }
 }
 
@@ -155,7 +171,10 @@ export async function saveCashClosing(input: {
       else if (spentBefore > 0 && expenseOut === 0) tx.update(expenseRef, { deleted_at: now() })
       // Her own title or category from «الحسابات» stays unless this changes it.
       else if (moneyMoved || renamed) {
-        tx.update(expenseRef, { amount: expenseOut, ...(renamed && { title: newExpense.title }) })
+        // `deleted_at`: one struck out by hand before that was refused comes back.
+        tx.update(expenseRef, {
+          amount: expenseOut, deleted_at: null, ...(renamed && { title: newExpense.title }),
+        })
       }
       tx.update(ref, {
         ...figures, corrected_by: actor.uid, corrected_by_name: actor.name, corrected_at: now(),

@@ -156,6 +156,18 @@ function addDays(date: string, days: number): string {
 const followUpRef = (treatmentId: string) => doc(db, 'follow_ups', `treatment_${treatmentId}`)
 
 /**
+ * Earlier sheets' «call her for the next session» that this session is the
+ * answer to. Only when it treated every area the old one did: a face done today
+ * says nothing about the legs still due.
+ */
+async function remindersAnswered(clientId: string, now: { date: string; areas: { area: string }[] }) {
+  const done = new Set(now.areas.map(a => a.area.trim()))
+  return (await getTreatmentsByClient(clientId))
+    .filter(t => t.date < now.date && !!t.next_session_days && t.areas.every(a => done.has(a.area.trim())))
+    .map(t => followUpRef(t.id))
+}
+
+/**
  * Saves the laser sheet with everything that hangs on it: the device's counter
  * and the reminder to call her back land in the same transaction or not at all.
  *
@@ -169,6 +181,7 @@ export async function saveTreatment(
   const actor = requireActor(input.actor)
   const data = cleanTreatment(input)
   const treatments = collection(db, 'treatments')
+  const answered = input.id ? [] : await remindersAnswered(input.clientId, data)
   let id = input.id || input.reservationId || doc(treatments).id
   let counterKept = false
 
@@ -231,8 +244,13 @@ export async function saveTreatment(
     }
     const reminderRef = followUpRef(id)
     const reminder = (await tx.get(reminderRef)).data() as FollowUp | undefined
+    const settled = (await Promise.all(answered.map(ref => tx.get(ref))))
+      .filter(s => s.data()?.status === 'open' && s.id !== reminderRef.id)
 
     // ── writes ──
+    for (const s of settled) {
+      tx.update(s.ref, { status: 'done', closed_at: now(), closed_by: actor.uid })
+    }
     const counted: Record<string, number> = {
       ...(before?.counted_shots ??
         (before?.device_id ? { [before.device_id]: toNumber(before.total_shots) } : {})),
