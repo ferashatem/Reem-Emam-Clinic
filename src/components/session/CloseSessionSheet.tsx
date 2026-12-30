@@ -72,7 +72,7 @@ function titleFor(r: Reservation) {
 }
 
 function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { r: Reservation }) {
-  const { role } = useAuth()
+  const { role, can } = useAuth()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<{ message: string; receipt: ReceiptSource; next?: Saved['next'] } | null>(null)
@@ -128,7 +128,7 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
     <Modal open onClose={close} title={titleFor(r)} width="max-w-lg">
       {saved ? (
         <ReceiptPanel source={saved.receipt} message={saved.message} onDone={close}
-          extra={saved.next && (
+          extra={saved.next && can('booking') && (
             <Button type="button" className="w-full" onClick={bookNext}>
               📅 احجزي الجلسة الجاية{saved.next.date ? ` — ${formatDateShort(saved.next.date)}` : ''}
             </Button>
@@ -157,11 +157,19 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
           )}
           {stage === 'early' && (
             <>
-              <Notice>معاد الجلسة لسه مجاش، فمينفعش تتقفل دلوقتي — تقدري تاخدي عربون عليها.</Notice>
-              <CollectForm {...panel} listPrice={toNumber(service?.price)} />
+              <Notice>معاد الجلسة لسه مجاش، فمينفعش تتقفل دلوقتي{can('collect') && ' — تقدري تاخدي عربون عليها'}.</Notice>
+              {can('collect') && <CollectForm {...panel} listPrice={toNumber(service?.price)} />}
             </>
           )}
-          {stage === 'open' && <CloseForm {...panel} service={service} />}
+          {stage === 'open' && can('close') && <CloseForm {...panel} service={service} />}
+          {stage === 'open' && !can('close') && (
+            <>
+              <Notice tone="warn">
+                إنهاء الجلسة وتسجيل سعرها مش من صلاحياتك{can('collect') && ' — تقدري تاخدي عربون بس'}.
+              </Notice>
+              {can('collect') && <CollectForm {...panel} listPrice={toNumber(service?.price)} />}
+            </>
+          )}
           {stage === 'settled' && <Settled {...panel} isPartner={isPartner} onReceipt={setSaved} />}
 
           {/* A deposit has to be handed back before a package can cover the
@@ -170,7 +178,8 @@ function Sheet({ r, service, onClose, onSaved }: Omit<Props, 'reservation'> & { 
             <Disclosure label="ترجيع العربون">{back => <RefundForm {...panel} onBack={back} />}</Disclosure>
           )}
 
-          {(stage === 'unconfirmed' || stage === 'off' || stage === 'locked') && (
+          {(stage === 'unconfirmed' || stage === 'off' || stage === 'locked' ||
+            (!can('collect') && (stage === 'early' || (stage === 'open' && !can('close'))))) && (
             <Button type="button" variant="outline" className="w-full" onClick={close}>رجوع</Button>
           )}
         </div>
@@ -255,7 +264,8 @@ function PerformerField({ performer: p, error }: { performer: ReturnType<typeof 
 // ─── Closing ─────────────────────────────────────────────────────────────────
 
 function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { service?: Service | null }) {
-  const { userProfile } = useAuth()
+  const { userProfile, can } = useAuth()
+  const canCollect = can('collect')
   const performer = usePerformer(r)
   const isLaser = branchOfReservation(r) === 'laser'
   const cover = useLoader(async () => {
@@ -325,7 +335,8 @@ function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { ser
   const typedTotal = parseNumber(totalText, { label: 'إجمالي الجلسة' })
   const total = hasList ? Math.max(0, roundMoney(listed - discount)) : typedTotal.ok ? typedTotal.value : 0
   const remaining = Math.max(0, roundMoney(total - alreadyPaid))
-  const amount = amountText ?? (remaining > 0 ? String(remaining) : '')
+  // Without «تحصيل» it closes unpaid, and whoever takes money finds it in her list.
+  const amount = !canCollect ? '' : amountText ?? (remaining > 0 ? String(remaining) : '')
   const amountValue = isBlank(amount) ? null : parseAmount(amount, 'المبلغ المدفوع')
   const paying = amountValue?.ok ? amountValue.value : 0
   const left = Math.max(0, roundMoney(remaining - paying))
@@ -435,7 +446,7 @@ function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { ser
             </Field>
           )}
 
-          {hasList && !discountOpen && (
+          {hasList && !discountOpen && can('discount') && (
             <Button type="button" size="sm" variant="ghost" onClick={() => setDiscountOpen(true)}>+ خصم</Button>
           )}
           {hasList && discountOpen && (
@@ -452,7 +463,7 @@ function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { ser
             </div>
           )}
 
-          <Field label="المبلغ المدفوع دلوقتي (جنيه)" error={errors.amount} hint="سيبيه فاضي لو هتدفع بعدين">
+          {canCollect ? <Field label="المبلغ المدفوع دلوقتي (جنيه)" error={errors.amount} hint="سيبيه فاضي لو هتدفع بعدين">
             <div className="flex gap-2">
               <MoneyInput
                 label="المبلغ المدفوع دلوقتي" value={amount} invalid={!!errors.amount}
@@ -465,7 +476,7 @@ function CloseForm({ r, service, save, saving, ask, onBack }: PanelProps & { ser
                 دفعت الكل
               </Button>
             </div>
-          </Field>
+          </Field> : <Notice>الجلسة هتتقفل من غير دفع، والمبلغ هيظهر في «تحصيل» للي بتحاسب.</Notice>}
           {paying > 0 && (
             <PaymentDetails {...{ method, note, setNote }} error={errors.method} setMethod={m => { setMethod(m); setErrors({}) }} />
           )}
@@ -575,6 +586,7 @@ function Settled({ isPartner, onReceipt, ...panel }: PanelProps & {
   onReceipt: (saved: { message: string; receipt: ReceiptSource }) => void
 }) {
   const { r } = panel
+  const { can } = useAuth()
   const [open, setOpen] = useState<Correction | null>(null)
   const due = dueOf(r)
   const paid = toNumber(r.paid_amount)
@@ -598,7 +610,7 @@ function Settled({ isPartner, onReceipt, ...panel }: PanelProps & {
         : (
           <>
             {due > 0
-              ? <CollectForm {...panel} />
+              ? can('collect') ? <CollectForm {...panel} /> : <Notice tone="warn">التحصيل مش من صلاحياتك.</Notice>
               : <Notice tone="ok">الجلسة دي خالصة — مفيش عليها فلوس.</Notice>}
             <div className="flex flex-wrap gap-2 border-t pt-4" style={{ borderColor: C.primarySoft }}>
               <Button
@@ -619,7 +631,7 @@ function Settled({ isPartner, onReceipt, ...panel }: PanelProps & {
                 </>
               )}
             </div>
-            {due === 0 && (
+            {(due === 0 || !can('collect')) && (
               <Button type="button" variant="outline" className="w-full" onClick={panel.onBack}>رجوع</Button>
             )}
           </>

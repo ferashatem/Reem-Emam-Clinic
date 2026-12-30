@@ -26,7 +26,8 @@ import LockResetRounded from '@mui/icons-material/LockResetRounded'
 import { Field, Input, Select, Button } from '../../components/ui/Form'
 import { validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
-import type { Role, TeamMember } from '../../types'
+import { PERMISSIONS, fullPermissions } from '../../utils/permissions'
+import type { Permission, Role, TeamMember } from '../../types'
 
 interface MemberForm {
   name: string
@@ -35,6 +36,7 @@ interface MemberForm {
   phone: string
   working_hours: string
   role: Role
+  permissions: Record<Permission, boolean>
 }
 
 const roles: { value: Role; label: string; description: string; color: string }[] = [
@@ -53,10 +55,15 @@ const roles: { value: Role; label: string; description: string; color: string }[
   {
     value: 'staff',
     label: 'استقبال',
-    description: 'يوم العيادة، الحجوزات، بيانات العميلات، المتابعة، الباكدجات، تقفيل الدرج، المخزون. مش هتشوف الحسابات ولا المصاريف ولا تقارير الجلسات',
+    description: 'شغل المكتب اليومي، وإنت اللي بتحدد تحت مسموح لها تعمل إيه. مش هتشوف الحسابات ولا المصاريف ولا تقارير الجلسات',
     color: '#2563EB',
   },
 ]
+
+const GROUPS = [...new Set(PERMISSIONS.map(p => p.group))]
+
+/** How many of the desk's permissions this account has. */
+const allowedCount = (m: TeamMember) => Object.values(fullPermissions(m.permissions)).filter(Boolean).length
 
 const roleOf = (value?: string) => roles.find(r => r.value === value) ?? roles[1]
 
@@ -71,17 +78,19 @@ export default function Admins() {
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  const { register, handleSubmit, reset, control, formState: { errors } } = useForm<MemberForm>()
+  const { register, handleSubmit, reset, control, setValue, formState: { errors } } = useForm<MemberForm>()
 
   // Describes the role currently picked in the form — not the one being edited
   const selectedRole = roleOf(useWatch({ control, name: 'role' }))
+
+  const setAllPermissions = (on: boolean) => PERMISSIONS.forEach(p => setValue(`permissions.${p.key}`, on, { shouldDirty: true }))
 
   /** Locking yourself out is the one mistake this page must not allow. */
   const isSelf = (m: TeamMember) => m.uid === userProfile?.uid || m.id === userProfile?.uid
 
   function openCreate() {
     setEditTarget(null)
-    reset({ name: '', email: '', password: '', phone: '', working_hours: '', role: 'admin' })
+    reset({ name: '', email: '', password: '', phone: '', working_hours: '', role: 'staff', permissions: fullPermissions() })
     setModalOpen(true)
   }
 
@@ -94,6 +103,7 @@ export default function Admins() {
       phone: m.phone ?? '',
       working_hours: m.working_hours ?? '',
       role: m.role ?? 'admin',
+      permissions: fullPermissions(m.permissions),
     })
     setModalOpen(true)
   }
@@ -239,11 +249,21 @@ export default function Admins() {
       render: m => {
         const role = roleOf(m.role)
         return (
-          <Chip
-            size="small"
-            label={role.label}
-            sx={{ bgcolor: `${role.color}15`, color: role.color }}
-          />
+          <div>
+            <Chip
+              size="small"
+              label={role.label}
+              sx={{ bgcolor: `${role.color}15`, color: role.color }}
+            />
+            {role.value === 'staff' && (
+              <button
+                type="button" onClick={() => openEdit(m)}
+                className="block mt-1 text-xs font-semibold underline whitespace-nowrap" style={{ color: C.primary }}
+              >
+                {allowedCount(m)} من {PERMISSIONS.length} صلاحية
+              </button>
+            )}
+          </div>
         )
       },
     },
@@ -282,7 +302,7 @@ export default function Admins() {
       render: m => {
         const self = isSelf(m)
         const actions: RowAction[] = [
-          { label: 'تعديل', icon: <EditRounded fontSize="small" />, onClick: () => openEdit(m) },
+          { label: m.role === 'staff' ? 'تعديل والصلاحيات' : 'تعديل', icon: <EditRounded fontSize="small" />, onClick: () => openEdit(m) },
           {
             label: 'إعادة تعيين كلمة السر',
             icon: <LockResetRounded fontSize="small" />,
@@ -314,20 +334,18 @@ export default function Admins() {
   ], [busyId, userProfile])
 
   return (
-    <div className="h-full min-h-0 flex flex-col">
+    <div>
       <PageHeader title="الفريق" subtitle={`${team.length} حساب`} action={addButton} />
 
       {error ? (
         <ErrorState message={error} onRetry={reload} />
       ) : (
-        <div className="flex-1 min-h-0">
+        <div>
         <DataTable
-          fill
           columns={columns}
           rows={team}
           getRowId={m => m.id}
           loading={loading}
-          paginated={false}
           rowSx={m => (m.is_active ? undefined : { opacity: 0.62 })}
           empty={
             <EmptyState
@@ -363,6 +381,36 @@ export default function Admins() {
               <p className="text-xs text-gray-500 mt-1.5">مينفعش تغيّري صلاحيتك انتي — لازم مدير عام تاني يعملها.</p>
             )}
           </Field>
+
+          {selectedRole.value === 'staff' && (
+            <fieldset className="rounded-2xl border p-4" style={{ borderColor: C.primarySoft }}>
+              <legend className="px-2 text-sm font-bold" style={{ color: C.primary }}>مسموح لها تعمل إيه؟</legend>
+              <div className="flex flex-wrap gap-2 mb-3">
+                <Button type="button" size="sm" variant="outline" onClick={() => setAllPermissions(true)}>علّم على الكل</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setAllPermissions(false)}>شيل الكل</Button>
+              </div>
+              {GROUPS.map(group => (
+                <div key={group} className="mb-3 last:mb-0">
+                  <p className="text-xs font-semibold text-gray-500 mb-1">{group}</p>
+                  {PERMISSIONS.filter(p => p.group === group).map(p => (
+                    <label key={p.key} className="flex items-start gap-3 py-2 cursor-pointer">
+                      <input
+                        type="checkbox" {...register(`permissions.${p.key}`)}
+                        className="mt-0.5 w-5 h-5 shrink-0 accent-[#8B3A52]"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium" style={{ color: C.text }}>{p.label}</span>
+                        <span className="block text-xs text-gray-500">{p.hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              ))}
+              <p className="text-xs text-gray-500 mt-3">
+                الاسترداد، ومسح الدفعات، وتعديل جلسة اتقفلت للشركاء والمدير العام بس.
+              </p>
+            </fieldset>
+          )}
 
           <Field label="الاسم" required error={errors.name?.message}>
             <Input {...register('name', { validate: v => v.trim().length >= 2 || 'اكتبي الاسم' })} invalid={!!errors.name} placeholder="مثال: د. ريم" />

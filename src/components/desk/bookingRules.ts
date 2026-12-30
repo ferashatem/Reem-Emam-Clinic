@@ -63,7 +63,7 @@ export function checkBookingForm(v: BookingValues, ctx: {
   }
 
   if (!isTimeHM(v.time)) errors.time = 'اختاري المعاد'
-  else if (ctx.slotFull) errors.time = 'الساعة دي مفيهاش وقت كفاية للجلسة دي — اختاري معاد تاني'
+  else if (ctx.slotFull) errors.time = 'الساعة دي كاملة، أو الجلسة أطول من المكان الفاضي — اختاري معاد تاني'
   return errors
 }
 

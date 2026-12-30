@@ -148,7 +148,7 @@ export default function ContactRequests() {
   ]
 
   return (
-    <div dir="rtl" className="h-full min-h-0 flex flex-col">
+    <div dir="rtl">
       <PageHeader title="طلبات التواصل" subtitle="اللي سابوا رقمهم على الموقع عشان نكلمهم" />
       {error ? (
         <ErrorState message={error} onRetry={reload} />
@@ -164,11 +164,11 @@ export default function ContactRequests() {
               ]}
             />
           </div>
-          <div className="flex-1 min-h-0">
+          <div>
             <DataTable
-              fill
               columns={columns}
               rows={tab === 'new' ? waiting : handled}
+              resetKey={tab}
               getRowId={r => r.id}
               loading={loading && !data}
               empty={

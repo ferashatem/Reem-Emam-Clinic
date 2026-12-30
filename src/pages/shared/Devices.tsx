@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext'
 import { messageFor, useLoader } from '../../hooks/useLoader'
 import { useConfirm } from '../../components/ui/ConfirmDialog'
 import PageHeader from '../../components/ui/PageHeader'
+import DataTable, { type Column } from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import Modal from '../../components/ui/Modal'
 import RowMenu from '../../components/ui/RowMenu'
@@ -57,6 +58,69 @@ export default function Devices() {
 
   const add = <Button className="w-full sm:w-auto" onClick={() => setSheet({ kind: 'form', device: null })}>+ إضافة جهاز</Button>
 
+  const columns: Column<Device>[] = [
+    {
+      id: 'name', label: 'الجهاز', sortValue: d => d.name,
+      render: d => (
+        <>
+          <p className="font-semibold wrap-break-word" style={{ color: C.text }}>{d.name}</p>
+          {(d.model || d.serial) && <p className="text-xs text-gray-500 wrap-break-word">{[d.model, d.serial].filter(Boolean).join(' · ')}</p>}
+        </>
+      ),
+    },
+    {
+      id: 'state', label: 'الحالة',
+      render: d => (
+        <div className="flex flex-wrap gap-1.5">
+          <BranchPill branch={asBranch(d.branch)} />
+          <Flag tone={STATUS_TONE[d.status] ?? 'plain'}>{DEVICE_STATUS[d.status] ?? d.status}</Flag>
+          {deviceAlerts(d).map(a => <Flag key={a.text} tone={a.level}>⚠️ {a.text}</Flag>)}
+        </div>
+      ),
+    },
+    {
+      id: 'shots', label: 'عداد الضربات', width: 130, sortValue: d => toNumber(d.shots_count),
+      render: d => <span className="font-bold" style={{ color: C.primary }}>{count(toNumber(d.shots_count))}</span>,
+    },
+    {
+      id: 'lamp', label: 'اللمبة', width: 190,
+      render: d => {
+        const lamp = lampState(d)
+        if (lamp.level === 'none') return <span className="text-xs text-gray-500">عمر اللمبة مش متسجل</span>
+        return (
+          <>
+            <p className="flex justify-between gap-2 text-xs text-gray-600 mb-1.5">
+              <span>{count(lamp.used)} من {count(lamp.life)}</span>
+              <strong>{count(lamp.percent)}٪</strong>
+            </p>
+            <Meter percent={lamp.percent} level={lamp.level} label={`استهلاك لمبة ${d.name}`} />
+          </>
+        )
+      },
+    },
+    {
+      id: 'service', label: 'الصيانة الجاية', width: 130, sortValue: d => d.next_maintenance ?? '',
+      render: d => <span className="whitespace-nowrap">{d.next_maintenance ? formatDateShort(d.next_maintenance) : 'مش محددة'}</span>,
+    },
+    {
+      id: 'actions', label: '', align: 'left', width: 230,
+      render: d => (
+        <div className="flex items-center gap-2 sm:justify-end">
+          <Button size="sm" onClick={() => setSheet({ kind: 'log', device: d })}>صيانة / عطل</Button>
+          <Button size="sm" variant="outline" onClick={() => setSheet({ kind: 'history', device: d })}>السجل</Button>
+          <RowMenu
+            disabled={busyId === d.id}
+            actions={[
+              { label: 'تعديل البيانات', onClick: () => setSheet({ kind: 'form', device: d }) },
+              { label: 'تحديث العداد', onClick: () => setSheet({ kind: 'counter', device: d }) },
+              { label: 'مسح', onClick: () => remove(d), danger: true },
+            ]}
+          />
+        </div>
+      ),
+    },
+  ]
+
   return (
     <div>
       <PageHeader title="الأجهزة" subtitle="العداد واللمبة والصيانة لكل جهاز" action={add} />
@@ -66,72 +130,10 @@ export default function Devices() {
         : devices.length === 0 ? (
           <EmptyState icon="⚙️" title="مفيش أجهزة لسه" description="ضيفي أجهزة الليزر عشان نتابع اللمبة والصيانة" action={add} />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {devices.map(d => {
-              const lamp = lampState(d)
-              const alerts = deviceAlerts(d)
-              return (
-                <article
-                  key={d.id}
-                  className="bg-white rounded-2xl border shadow-sm p-4 sm:p-5 flex flex-col min-w-0"
-                  style={{ borderColor: C.primarySoft, opacity: d.status === 'retired' ? 0.65 : 1 }}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="font-semibold wrap-break-word" style={{ color: C.text }}>{d.name}</h2>
-                      {(d.model || d.serial) && (
-                        <p className="text-xs text-gray-500 wrap-break-word">{[d.model, d.serial].filter(Boolean).join(' · ')}</p>
-                      )}
-                    </div>
-                    <RowMenu
-                      disabled={busyId === d.id}
-                      actions={[
-                        { label: 'تعديل البيانات', onClick: () => setSheet({ kind: 'form', device: d }) },
-                        { label: 'تحديث العداد', onClick: () => setSheet({ kind: 'counter', device: d }) },
-                        { label: 'مسح', onClick: () => remove(d), danger: true },
-                      ]}
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 mt-3">
-                    <BranchPill branch={asBranch(d.branch)} />
-                    <Flag tone={STATUS_TONE[d.status] ?? 'plain'}>{DEVICE_STATUS[d.status] ?? d.status}</Flag>
-                    {alerts.map(a => <Flag key={a.text} tone={a.level}>⚠️ {a.text}</Flag>)}
-                  </div>
-
-                  <dl className="grid grid-cols-2 gap-3 mt-4 text-sm">
-                    <div>
-                      <dt className="text-xs text-gray-500">عداد الضربات</dt>
-                      <dd className="font-bold" style={{ color: C.primary }}>{count(toNumber(d.shots_count))}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-gray-500">الصيانة الجاية</dt>
-                      <dd className="font-medium">{d.next_maintenance ? formatDateShort(d.next_maintenance) : 'مش محددة'}</dd>
-                    </div>
-                  </dl>
-
-                  <div className="mt-4 mb-4">
-                    {lamp.level === 'none' ? (
-                      <p className="text-xs text-gray-500">عمر اللمبة مش متسجل</p>
-                    ) : (
-                      <>
-                        <p className="flex justify-between gap-2 text-xs text-gray-600 mb-1.5">
-                          <span>اللمبة: {count(lamp.used)} من {count(lamp.life)}</span>
-                          <strong>{count(lamp.percent)}٪</strong>
-                        </p>
-                        <Meter percent={lamp.percent} level={lamp.level} label={`استهلاك لمبة ${d.name}`} />
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex gap-2 mt-auto">
-                    <Button size="sm" className="flex-1" onClick={() => setSheet({ kind: 'log', device: d })}>تسجيل صيانة / عطل</Button>
-                    <Button size="sm" variant="outline" onClick={() => setSheet({ kind: 'history', device: d })}>السجل</Button>
-                  </div>
-                </article>
-              )
-            })}
-          </div>
+          <DataTable
+            columns={columns} rows={devices} getRowId={d => d.id} minWidth={860}
+            rowSx={d => (d.status === 'retired' ? { opacity: 0.65 } : undefined)}
+          />
         )}
 
       <Modal

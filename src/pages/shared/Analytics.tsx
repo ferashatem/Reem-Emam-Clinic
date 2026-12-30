@@ -5,6 +5,7 @@ import type { AnalyticsData } from '../../services/insights'
 import { useLoader } from '../../hooks/useLoader'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
+import DataTable from '../../components/ui/DataTable'
 import Tabs from '../../components/ui/Tabs'
 import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
 import { Button, Field, Input } from '../../components/ui/Form'
@@ -16,7 +17,8 @@ import {
 } from '../../utils/analytics'
 import type { Bucket, DateRange, Preset, Tally } from '../../utils/analytics'
 import { BRANCHES, BRANCH_INFO, asBranch, branchName, branchOfReservation } from '../../utils/branches'
-import { downloadCsv } from '../../utils/csv'
+import { downloadXlsx } from '../../utils/xlsx'
+import type { XlsxCell, XlsxTable } from '../../utils/xlsx'
 import { formatDateShort, formatMoney, formatTime, todayISO } from '../../utils/formatters'
 import { methodLabel, sumPayments } from '../../utils/pricing'
 import { C } from '../../theme'
@@ -63,34 +65,46 @@ function report(d: AnalyticsData, branch: Branch, range: DateRange, bucket: Buck
 }
 type Report = ReturnType<typeof report>
 
-function exportRows(r: Report): (string | number)[][] {
-  const pct = (v: number | null) => v === null ? 'مفيش بيانات' : `${(v * 100).toFixed(1)}%`
-  const tallies = (section: string, list: Tally[]) => list.flatMap(t => [
-    [section, `${t.label} — عدد الجلسات`, t.count], [section, `${t.label} — القيمة (جنيه)`, t.value],
-  ])
+function exportTables(r: Report): XlsxTable[] {
+  const pct = (v: number | null): XlsxCell => ({ value: v ?? 'مفيش بيانات', kind: 'percent' })
+  const count = (value: number): XlsxCell => ({ value, kind: 'count' })
+  const pair = (label: string, value: string, kind: 'money' | 'count'): XlsxTable['columns'] =>
+    [{ label, kind: 'text' }, { label: value, kind }]
+  const tallies = (title: string, label: string, list: Tally[]): XlsxTable => ({
+    title, rows: list.map(t => [t.label, t.count, t.value]),
+    columns: [{ label, kind: 'text' }, { label: 'عدد الجلسات', kind: 'count' }, { label: 'القيمة (جنيه)', kind: 'money' }],
+  })
   return [
-    ['ملخص', 'صافي التحصيل (جنيه)', r.revenue],
-    ['ملخص', 'منها فلوس اترجعت (جنيه)', Math.abs(r.refunds)],
-    ['ملخص', 'جلسات خلصت', r.visits.done],
-    ['ملخص', 'متوسط سعر الجلسة (جنيه)', r.ticket ?? 'مفيش بيانات'],
-    ['ملخص', 'محضرتش', r.visits.noShow],
-    ['ملخص', 'نسبة عدم الحضور', pct(r.visits.noShowRate)],
-    ['ملخص', 'ملغي', r.visits.cancelled],
-    ['ملخص', 'نسبة الإلغاء', pct(r.visits.cancelRate)],
-    ['ملخص', 'عميلات جداد', r.clients.fresh],
-    ['ملخص', 'عميلات رجعوا', r.clients.returning],
-    ['ملخص', 'باكدجات اتباعت', r.sold.count],
-    ['ملخص', 'قيمة الباكدجات (جنيه)', r.sold.value],
-    ['ملخص', 'باكدجات اتلغت من اللي اتباع', r.sold.cancelled],
-    ['ملخص', 'جلسات عليها خصم', r.discounts.count],
-    ['ملخص', 'إجمالي الخصومات (جنيه)', r.discounts.value],
-    ['ملخص', 'مديونيات دلوقتي (جنيه)', r.debt.total],
-    ...r.series.map(p => ['صافي التحصيل', p.label, p.value]),
-    ...r.methods.map(m => ['طرق الدفع', methodLabel(m.method), m.value]),
-    ...tallies('الخدمات', r.services),
-    ...tallies('الفريق', r.performers),
-    ...r.weekdays.map(w => ['أيام الأسبوع', w.day, w.count]),
-    ...r.hours.map(h => ['الساعات', formatTime(h.hour), h.count]),
+    {
+      title: 'ملخص', columns: pair('البند', 'القيمة', 'money'),
+      rows: [
+        ['صافي التحصيل (جنيه)', r.revenue],
+        ['منها فلوس اترجعت (جنيه)', Math.abs(r.refunds)],
+        ['جلسات خلصت', count(r.visits.done)],
+        ['متوسط سعر الجلسة (جنيه)', r.ticket ?? 'مفيش بيانات'],
+        ['محضرتش', count(r.visits.noShow)],
+        ['نسبة عدم الحضور', pct(r.visits.noShowRate)],
+        ['ملغي', count(r.visits.cancelled)],
+        ['نسبة الإلغاء', pct(r.visits.cancelRate)],
+        ['عميلات جداد', count(r.clients.fresh)],
+        ['عميلات رجعوا', count(r.clients.returning)],
+        ['باكدجات اتباعت', count(r.sold.count)],
+        ['قيمة الباكدجات (جنيه)', r.sold.value],
+        ['باكدجات اتلغت من اللي اتباع', count(r.sold.cancelled)],
+        ['جلسات عليها خصم', count(r.discounts.count)],
+        ['إجمالي الخصومات (جنيه)', r.discounts.value],
+        ['مديونيات دلوقتي (جنيه)', r.debt.total],
+      ],
+    },
+    { title: 'صافي التحصيل', columns: pair('الفترة', 'المبلغ (جنيه)', 'money'), rows: r.series.map(p => [p.label, p.value]) },
+    {
+      title: 'طرق الدفع', columns: pair('الطريقة', 'المبلغ (جنيه)', 'money'),
+      rows: r.methods.map(m => [methodLabel(m.method).replace(/\p{Extended_Pictographic}/gu, '').trim(), m.value]),
+    },
+    tallies('الخدمات', 'الخدمة', r.services),
+    tallies('الفريق', 'الاسم', r.performers),
+    { title: 'أيام الأسبوع', columns: pair('اليوم', 'عدد الجلسات', 'count'), rows: r.weekdays.map(w => [w.day, w.count]) },
+    { title: 'الساعات', columns: pair('الساعة', 'عدد الجلسات', 'count'), rows: r.hours.map(h => [formatTime(h.hour), h.count]) },
   ]
 }
 
@@ -120,10 +134,14 @@ export default function Analytics() {
   const problem = preset === 'custom' ? rangeError(draft) : null
   const color = BRANCH_INFO[branch].color
 
-  function exportCsv() {
+  function exportExcel() {
     if (!r || !data) return
     try {
-      downloadCsv(`تقرير-${branchName(branch)}-${data.range.from}-${data.range.to}`, ['القسم', 'البند', 'القيمة'], exportRows(r))
+      downloadXlsx(`تقرير-${branchName(branch)}-${data.range.from}-${data.range.to}`, [{
+        name: 'التقرير', title: `تقرير ${branchName(branch)}`,
+        subtitle: `من ${formatDateShort(data.range.from)} لـ ${formatDateShort(data.range.to)}`,
+        widths: [36, 18, 18], tables: exportTables(r),
+      }])
     } catch {
       toast.error('مقدرناش ننزّل الملف — حاولي تاني')
     }
@@ -134,7 +152,7 @@ export default function Analytics() {
       <PageHeader
         title="التقارير والأداء"
         subtitle={`${branchName(branch)} — من ${formatDateShort(range.from)} لـ ${formatDateShort(range.to)}`}
-        action={<Button className="w-full sm:w-auto" variant="outline" disabled={!r || loading} onClick={exportCsv}>تنزيل Excel (CSV)</Button>}
+        action={<Button className="w-full sm:w-auto" variant="outline" disabled={!r || loading} onClick={exportExcel}>⬇️ تنزيل Excel</Button>}
       />
 
       <div className="space-y-3 mb-5">
@@ -196,24 +214,17 @@ export default function Analytics() {
             </ChartCard>
             <ChartCard title="أداء الفريق" note="الجلسات اللي كل واحدة عملتها وقيمتها. جلسة الباكدچ بتتحسب بنصيبها من سعر الباكدچ.">
               {r.performers.length === 0 ? <ChartEmpty /> : (
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-xs text-gray-500 border-b">
-                      <th scope="col" className="text-start font-medium pb-2">الاسم</th>
-                      <th scope="col" className="text-end font-medium pb-2">جلسات</th>
-                      <th scope="col" className="text-end font-medium pb-2">القيمة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {r.performers.map(p => (
-                      <tr key={p.key} className="border-b last:border-0">
-                        <th scope="row" className="text-start font-medium py-2.5 wrap-break-word">{p.label}</th>
-                        <td className="text-end tabular-nums">{number(p.count)}</td>
-                        <td className="text-end tabular-nums font-semibold whitespace-nowrap ps-3">{formatMoney(p.value)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable
+                  flush paginated="auto" minWidth={0} rows={r.performers} getRowId={p => p.key}
+                  columns={[
+                    { id: 'name', label: 'الاسم', render: p => <span className="font-medium wrap-break-word">{p.label}</span> },
+                    { id: 'count', label: 'جلسات', width: 80, sortValue: p => p.count, render: p => number(p.count) },
+                    {
+                      id: 'value', label: 'القيمة', width: 120, sortValue: p => p.value,
+                      render: p => <span className="font-semibold whitespace-nowrap">{formatMoney(p.value)}</span>,
+                    },
+                  ]}
+                />
               )}
             </ChartCard>
             <ChartCard title="زحمة أيام الأسبوع" note="عدد الحجوزات المؤكدة واللي خلصت في كل يوم — من غير الملغي وعدم الحضور.">

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
+import DataTable from '../ui/DataTable'
 import { C } from '../../theme'
 
 export interface Bar { key: string; label: string; value: number }
@@ -116,18 +117,14 @@ export function Columns({ bars, format, color = C.primary, name }: Props & { nam
 
       <details className="mt-3 text-xs">
         <summary className="cursor-pointer font-medium" style={{ color: C.primary }}>اعرضي الأرقام في جدول</summary>
-        <div className="max-h-56 overflow-y-auto mt-2">
-          <table className="w-full">
-            <caption className="sr-only">{name}</caption>
-            <tbody>
-              {bars.map(b => (
-                <tr key={b.key} className="border-b" style={{ borderColor: GRID }}>
-                  <th scope="row" className="text-start font-normal py-1.5">{b.label}</th>
-                  <td className="text-end font-semibold tabular-nums">{format(b.value)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mt-2">
+          <DataTable
+            flush paginated="auto" minWidth={0} rows={bars} getRowId={b => b.key} resetKey={bars[0].key}
+            columns={[
+              { id: 'label', label: 'الفترة', render: b => b.label },
+              { id: 'value', label: name, render: b => <span className="font-semibold tabular-nums">{format(b.value)}</span> },
+            ]}
+          />
         </div>
       </details>
     </div>

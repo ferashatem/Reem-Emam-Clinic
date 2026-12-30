@@ -15,7 +15,8 @@ import { auth, db, firebaseConfig } from './firebase'
 import { ClinicError, auditTx, ensure, now, requireActor, runTransaction } from './core'
 import type { Actor } from './core'
 import { normalizePhone, validateEgyptianPhone } from '../utils/validators'
-import type { Role, TeamMember } from '../types'
+import { PERMISSIONS, fullPermissions } from '../utils/permissions'
+import type { Permissions, Role, TeamMember } from '../types'
 
 // Only the clinic team has accounts — clients book from the public site without
 // signing in. Team members log in with a username + password; Firebase Auth
@@ -84,6 +85,8 @@ export interface MemberInput {
   phone?: string
   working_hours?: string
   role: Role
+  /** What a desk account may do. Left out, an account keeps what it has. */
+  permissions?: Permissions
 }
 
 function cleanMember(v: MemberInput) {
@@ -97,7 +100,18 @@ function cleanMember(v: MemberInput) {
     phone: phone ? normalizePhone(phone) : '',
     working_hours: (v.working_hours ?? '').trim().slice(0, 80),
     role: v.role,
+    ...(v.permissions && { permissions: fullPermissions(v.permissions) }),
   }
+}
+
+/** « — شال: … · ضاف: …», for the trail. Empty when nothing moved. */
+function permissionChanges(before: Permissions | undefined, after: Permissions | undefined): string {
+  if (!after) return ''
+  const names = (on: boolean) => PERMISSIONS
+    .filter(p => (before?.[p.key] !== false) !== on && (after[p.key] !== false) === on)
+    .map(p => p.label).join('، ')
+  const [added, removed] = [names(true), names(false)]
+  return `${removed && ` — اتشال: ${removed}`}${added && ` — اتضاف: ${added}`}`
 }
 
 /** Every account ever made with this email, deleted ones included. */
@@ -165,7 +179,7 @@ export async function createTeamMember(
         })
         auditTx(tx, actor, {
           action: 'member.create', entity: 'user', entity_id: user.uid,
-          summary: `إضافة حساب «${data.name}» بصلاحية ${ROLE_NAMES[data.role]}`,
+          summary: `إضافة حساب «${data.name}» بصلاحية ${ROLE_NAMES[data.role]}${data.role === 'staff' ? permissionChanges(undefined, data.permissions) : ''}`,
         })
       })
     } catch (err) {
@@ -222,12 +236,14 @@ export async function updateTeamMember(id: string, input: MemberInput, actorIn?:
     ensure(m.deleted_at == null, 'الحساب ده اتمسح')
     const roleChanged = m.role !== data.role
     ensure(!roleChanged || id !== actor.uid, 'مينفعش تغيّري صلاحيتك انتي')
+    // Kept on a partner's account but never read there, so it isn't news either.
+    const moved = data.role === 'staff' ? permissionChanges(m.permissions, data.permissions) : ''
     return {
       patch: data,
-      action: roleChanged ? 'member.role' : 'member.update',
-      summary: roleChanged
+      action: roleChanged ? 'member.role' : moved ? 'member.permissions' : 'member.update',
+      summary: (roleChanged
         ? `تغيير صلاحية «${data.name}» من ${ROLE_NAMES[m.role] ?? m.role} إلى ${ROLE_NAMES[data.role]}`
-        : `تعديل بيانات حساب «${data.name}»`,
+        : `تعديل ${moved ? 'صلاحيات' : 'بيانات'} حساب «${data.name}»`) + moved,
     }
   })
 }
@@ -267,7 +283,7 @@ export async function restoreTeamMember(id: string, input: MemberInput, actorIn?
     return {
       patch: { ...data, deleted_at: null, is_active: true },
       action: 'member.restore',
-      summary: `استرجاع حساب «${data.name}» بصلاحية ${ROLE_NAMES[data.role]}`,
+      summary: `استرجاع حساب «${data.name}» بصلاحية ${ROLE_NAMES[data.role]}${data.role === 'staff' ? permissionChanges(m.permissions, data.permissions) : ''}`,
     }
   })
 }

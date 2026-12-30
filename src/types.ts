@@ -3,6 +3,14 @@ import type { Timestamp } from 'firebase/firestore'
 /** Only the clinic team has accounts — visitors book without signing in. */
 export type Role = 'super_admin' | 'admin' | 'staff'
 
+/** One thing a desk account may or may not do — see `utils/permissions.ts`. */
+export type Permission =
+  | 'booking' | 'confirm' | 'cancel' | 'close' | 'collect' | 'discount'
+  | 'packages' | 'cash' | 'clients' | 'clinical' | 'follow_ups' | 'inventory'
+
+/** Only `false` takes something away: a missing name means allowed. */
+export type Permissions = Partial<Record<Permission, boolean>>
+
 export interface TeamMember {
   id: string
   uid: string
@@ -11,6 +19,8 @@ export interface TeamMember {
   phone?: string
   email?: string
   role: Role
+  /** Read for the desk only; the partners and the owner can do it all. */
+  permissions?: Permissions
   is_active: boolean
   working_hours?: string
   created_by?: string

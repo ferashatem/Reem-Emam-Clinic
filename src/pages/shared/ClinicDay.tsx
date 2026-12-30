@@ -14,6 +14,7 @@ import { useBasePath } from '../../hooks/useBasePath'
 import { useBookingDesk, useBookingsSaved } from '../../components/desk/bookingDesk'
 import { useCancelBooking } from '../../components/desk/useCancelBooking'
 import PageHeader from '../../components/ui/PageHeader'
+import DataTable, { type Column } from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import StatusBadge from '../../components/ui/StatusBadge'
 import { BranchPill } from '../../components/ui/Pills'
@@ -37,7 +38,6 @@ import Tooltip from '@mui/material/Tooltip'
 import MuiButton from '@mui/material/Button'
 import MuiTabs from '@mui/material/Tabs'
 import Tab from '@mui/material/Tab'
-import ButtonBase from '@mui/material/ButtonBase'
 import PeopleAltRounded from '@mui/icons-material/PeopleAltRounded'
 import TaskAltRounded from '@mui/icons-material/TaskAltRounded'
 import HourglassEmptyRounded from '@mui/icons-material/HourglassEmptyRounded'
@@ -90,7 +90,7 @@ interface PatientData {
 }
 
 export default function ClinicDay() {
-  const { userProfile, role } = useAuth()
+  const { userProfile, role, can } = useAuth()
   // The rules keep session reports between the partners, reading included.
   const seesReports = role === 'admin' || role === 'super_admin'
   const base = useBasePath()
@@ -286,24 +286,89 @@ export default function ClinicDay() {
   const stopWriting = () => setWriting(null)
   const written = () => { setWriting(null); file.reload() }
 
+  const queueColumns: Column<Reservation>[] = [
+    {
+      id: 'time', label: 'المعاد', width: 84,
+      render: r => <span className="font-bold whitespace-nowrap tabular-nums" style={{ color: C.primary }}>{formatTime(r.time)}</span>,
+    },
+    {
+      id: 'client', label: 'العميلة',
+      render: r => (
+        <>
+          <p className="font-semibold wrap-break-word" style={{ color: C.text }}>{r.client_name || 'بدون اسم'}<Source r={r} /></p>
+          <p className="text-xs text-gray-500">
+            {branch === 'all' && <BranchPill branch={branchOfReservation(r, services.data ?? [])} className="me-1" />}{r.service_name || 'خدمة'}
+          </p>
+          <MoneyLine r={r} service={serviceFor(r)} />
+        </>
+      ),
+    },
+    {
+      id: 'turn', label: 'الحالة', width: 100,
+      render: r => {
+        const style = turnStyles[turnOf(r)]
+        return (
+          <Chip
+            size="small" label={turnOf(r) === 'here' ? `وصلت ${arrivedAt(r)}` : style.label}
+            sx={{ backgroundColor: style.bg, color: style.color, fontSize: '0.68rem' }}
+          />
+        )
+      },
+    },
+  ]
+  const whoAndWhen = (r: Reservation) => (
+    <>
+      <p className="font-semibold wrap-break-word" style={{ color: C.text }}>{r.client_name || 'بدون اسم'}</p>
+      <p className="text-xs text-gray-500">
+        {r.date === todayISO() ? 'النهاردة' : formatDateShort(r.date)} {formatTime(r.time)} · {r.service_name || 'خدمة'}
+      </p>
+    </>
+  )
+  const unclosedColumns: Column<Reservation>[] = [
+    { id: 'client', label: 'الجلسة', render: whoAndWhen },
+    {
+      id: 'actions', label: '', width: 130,
+      render: r => (
+        <Stack spacing={0.5}>
+          {can('close') && <MuiButton size="small" variant="contained" disabled={busy} onClick={() => setClosing(r)}>إنهاء الجلسة</MuiButton>}
+          {can('cancel') && <MuiButton size="small" color="secondary" disabled={busy} onClick={() => { void markNoShow(r) }}>محضرتش</MuiButton>}
+        </Stack>
+      ),
+    },
+  ]
+  const debtColumns: Column<Reservation>[] = [
+    { id: 'client', label: 'الجلسة', render: whoAndWhen },
+    {
+      id: 'due', label: 'متبقي', width: 90,
+      render: r => <span className="font-bold tabular-nums whitespace-nowrap" style={{ color: C.amber }}>{formatMoney(dueOf(r))}</span>,
+    },
+    {
+      id: 'actions', label: '', width: 96,
+      render: r => (
+        <Stack spacing={0.5}>
+          {can('collect') && <MuiButton size="small" variant="contained" disabled={busy} onClick={() => setClosing(r)}>تحصيل</MuiButton>}
+          <MuiButton size="small" variant="outlined" component={Link} to={`${base}/patients/${r.client_id}`}>الملف</MuiButton>
+        </Stack>
+      ),
+    },
+  ]
+
   return (
-    // The screen is the frame: the header and the day's numbers stay put, and
-    // each column scrolls inside itself instead of pushing the page down.
-    // On a phone there is no room for that: the cards stack at their own height
-    // and the page scrolls.
-    <div dir="rtl" className="lg:h-full lg:min-h-0 flex flex-col">
+    <div dir="rtl">
       <PageHeader
         title="يوم العيادة"
         subtitle={`${formatDateAr(date)}${isToday ? ` · الساعة ${formatTime(clock)}` : ''}`}
         action={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <MuiButton
-              variant="contained" startIcon={<AddRounded />}
-              onClick={() => openBooking({ prefill: { date }, branch: branch === 'all' ? null : branch })}
-              sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-            >
-              حجز جديد
-            </MuiButton>
+            {can('booking') && (
+              <MuiButton
+                variant="contained" startIcon={<AddRounded />}
+                onClick={() => openBooking({ prefill: { date }, branch: branch === 'all' ? null : branch })}
+                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                حجز جديد
+              </MuiButton>
+            )}
             <Input
               type="date"
               value={date}
@@ -374,14 +439,14 @@ export default function ClinicDay() {
           description="الحجوزات اللي هتتسجل هتظهر هنا بالترتيب"
         />
       ) : (
-        <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] gap-4">
+        <div className="grid items-start grid-cols-1 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] gap-4">
           {/* The two job lists, one card, one tab each. The collection list used
               to hang below the fold at the bottom of the page, where nobody
               working the desk ever scrolled to find it. */}
           <Paper
             variant="outlined"
             ref={list}
-            className="flex flex-col lg:min-h-0 lg:h-full overflow-hidden"
+            className="overflow-hidden"
           >
             <MuiTabs
               value={sideTab}
@@ -400,25 +465,20 @@ export default function ClinicDay() {
               />
             </MuiTabs>
 
-            <Box sx={{ p: 1.25, flex: { lg: 1 }, minHeight: { lg: 0 }, overflowY: { lg: 'auto' } }}>
+            <Box>
               {sideTab === 'queue' ? (
                 queue.length === 0 ? (
                   <ListNote text="مفيش حالات في اليوم ده" />
                 ) : (
-                  <Stack spacing={1}>
-                    {queue.map(r => (
-                      <QueueRow
-                        key={r.id}
-                        r={r}
-                        service={serviceFor(r)}
-                        turn={turnOf(r)}
-                        active={selected?.id === r.id}
-                        showBranch={branch === 'all'}
-                        branch={branchOfReservation(r, services.data ?? [])}
-                        onSelect={() => pick(r.id)}
-                      />
-                    ))}
-                  </Stack>
+                  <DataTable
+                    flush minWidth={0} rowsPerPageOptions={[6]} rows={queue} getRowId={r => r.id}
+                    columns={queueColumns} onRowClick={r => pick(r.id)} focusId={selected?.id} resetKey={`${date}|${branch}`}
+                    rowSx={r => ({
+                      opacity: turnOf(r) === 'absent' ? 0.5 : turnOf(r) === 'done' ? 0.7 : 1,
+                      // The row the panel is showing gets a rail on its own edge.
+                      ...(selected?.id === r.id ? { backgroundColor: C.bg, boxShadow: `inset 3px 0 0 ${C.primary}` } : null),
+                    })}
+                  />
                 )
               ) : ledger.error ? (
                 <ErrorState message={ledger.error} onRetry={ledger.reload} />
@@ -428,47 +488,30 @@ export default function ClinicDay() {
                 unclosed.length === 0 ? (
                   <ListNote text="كل الجلسات اللي فاتت اتقفلت 🎉" />
                 ) : (
-                  <Stack spacing={1}>
-                    <p className="text-xs text-gray-500 px-1">معادها عدّى ولسه من غير سعر ولا دفع.</p>
-                    {unclosed.map(r => (
-                      <UnclosedRow
-                        key={r.id} r={r} busy={busy}
-                        onFinish={() => setClosing(r)} onNoShow={() => { void markNoShow(r) }}
-                      />
-                    ))}
-                  </Stack>
+                  <>
+                    <p className="text-xs text-gray-500 px-3 py-2">معادها عدّى ولسه من غير سعر ولا دفع.</p>
+                    <DataTable flush minWidth={0} rowsPerPageOptions={[6]} rows={unclosed} getRowId={r => r.id} columns={unclosedColumns} resetKey={branch} />
+                  </>
                 )
               ) : debts.length === 0 ? (
                 <ListNote text="مفيش فلوس متبقية على حد 🎉" />
               ) : (
-                <Stack spacing={1}>
+                <>
                   {/* What the whole tab adds up to, before the rows themselves */}
-                  <Stack
-                    direction="row"
-                    sx={{ alignItems: 'center', justifyContent: 'space-between', px: 0.5, pb: 0.5 }}
-                  >
+                  <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', px: 1.5, py: 1 }}>
                     <span className="text-xs text-gray-500">إجمالي المتبقي{bothLines}</span>
                     <span className="text-sm font-bold tabular-nums" style={{ color: C.amber }}>
                       {formatMoney(debtsTotal)}
                     </span>
                   </Stack>
-                  {debts.map(r => (
-                    <DebtRow
-                      key={r.id}
-                      r={r}
-                      sameDay={r.date === date}
-                      base={base}
-                      busy={busy}
-                      onCollect={() => setClosing(r)}
-                    />
-                  ))}
-                </Stack>
+                  <DataTable flush minWidth={0} rowsPerPageOptions={[6]} rows={debts} getRowId={r => r.id} columns={debtColumns} resetKey={`${date}|${branch}`} />
+                </>
               )}
             </Box>
           </Paper>
 
           {/* The file of whoever is selected */}
-          <div ref={panel} className="scroll-mt-4 min-w-0 lg:min-h-0 lg:h-full lg:overflow-y-auto">
+          <div ref={panel} className="scroll-mt-4 min-w-0">
             <button
               type="button"
               onClick={() => list.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
@@ -551,169 +594,25 @@ const turnStyles: Record<Turn, { label: string; bg: string; color: string; borde
   absent: { label: 'محضرتش',     bg: '#F3E8FF', color: '#6B21A8', border: '#E5E7EB' },
 }
 
-function QueueRow({
-  r, service, turn, active, branch, showBranch, onSelect,
-}: {
-  r: Reservation; service?: Service | null; branch: Branch; showBranch: boolean
-  turn: Turn; active: boolean; onSelect: () => void
-}) {
-  const style = turnStyles[turn]
-  const priced = isPriced(r)
-  const due = dueOf(r)
+/** Where it came from is one glyph — a website request behaves differently, but needs no headline. */
+function Source({ r }: { r: Reservation }) {
   const fromSite = r.booked_by === 'client'
-
-  /** One line telling the assistant what this patient still needs from her. */
-  const money = !priced
-    ? { text: priceLabel(r, service).text, color: '#9CA3AF' }
-    : due > 0
-      ? { text: `متبقي ${formatMoney(due)}`, color: C.amber }
-      : { text: 'مدفوعة بالكامل', color: C.green }
-
-  const [hour, period] = formatTime(r.time).split(' ')
-
+  const Icon = fromSite ? LanguageRounded : PhoneRounded
   return (
-    <ButtonBase
-      onClick={onSelect}
-      sx={{
-        width: '100%',
-        display: 'block',
-        textAlign: 'start',
-        borderRadius: 2,
-        border: '1px solid',
-        borderColor: active ? C.primary : style.border,
-        backgroundColor: '#fff',
-        // The selected row is the one the panel is showing — it gets a rail on
-        // its own edge rather than a second, heavier border.
-        boxShadow: active ? `inset 3px 0 0 ${C.primary}` : 'none',
-        opacity: turn === 'absent' ? 0.5 : turn === 'done' ? 0.7 : 1,
-        p: 1.25,
-        '&:hover': { backgroundColor: C.bg },
-      }}
-    >
-      <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
-        <Box
-          sx={{
-            width: 52,
-            flexShrink: 0,
-            borderRadius: 1.5,
-            py: 0.75,
-            textAlign: 'center',
-            backgroundColor: turn === 'now' ? C.primary : C.bg,
-            color: turn === 'now' ? '#fff' : C.primary,
-          }}
-        >
-          <p className="text-xs font-bold leading-tight tabular-nums">{hour}</p>
-          <p className="text-[10px] opacity-80">{period ?? ''}</p>
-        </Box>
-
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-            <p className="font-semibold text-sm truncate" style={{ color: C.text }}>
-              {r.client_name || 'بدون اسم'}
-            </p>
-            {/* Where it came from is one glyph, not a whole pill — a website
-                request behaves differently, but it doesn't need a headline. */}
-            <Tooltip title={fromSite ? 'حجز من الموقع' : 'حجز من العيادة'}>
-              <Box component="span" sx={{ display: 'flex', color: fromSite ? C.blue : '#9CA3AF' }}>
-                {fromSite
-                  ? <LanguageRounded sx={{ fontSize: 14 }} />
-                  : <PhoneRounded sx={{ fontSize: 14 }} />}
-              </Box>
-            </Tooltip>
-          </Stack>
-          <p className="text-xs text-gray-500 truncate">
-            {showBranch && <BranchPill branch={branch} className="me-1" />}{r.service_name || 'خدمة'}
-          </p>
-          <p className="text-[11px] mt-0.5 tabular-nums truncate" style={{ color: money.color }}>
-            {money.text}
-          </p>
-        </Box>
-
-        <Chip
-          size="small"
-          label={turn === 'here' ? `وصلت ${arrivedAt(r)}` : style.label}
-          sx={{
-            flexShrink: 0,
-            backgroundColor: style.bg,
-            color: style.color,
-            fontSize: '0.68rem',
-          }}
-        />
-      </Stack>
-    </ButtonBase>
+    <Tooltip title={fromSite ? 'حجز من الموقع' : 'حجز من العيادة'}>
+      <Box component="span" sx={{ display: 'inline-flex', verticalAlign: 'middle', marginInlineStart: 0.5, color: fromSite ? C.blue : '#9CA3AF' }}>
+        <Icon sx={{ fontSize: 14 }} />
+      </Box>
+    </Tooltip>
   )
 }
 
-// ─── A session nobody closed ─────────────────────────────────────────────────
-
-function UnclosedRow({ r, busy, onFinish, onNoShow }: {
-  r: Reservation; busy: boolean; onFinish: () => void; onNoShow: () => void
-}) {
-  return (
-    <Paper variant="outlined" sx={{ p: 1.25, borderColor: '#FECACA' }}>
-      <p className="font-semibold text-sm truncate" style={{ color: C.text }}>{r.client_name || 'بدون اسم'}</p>
-      <p className="text-xs text-gray-500 truncate">
-        {r.date === todayISO() ? 'النهاردة' : formatDateShort(r.date)} {formatTime(r.time)} · {r.service_name || 'خدمة'}
-      </p>
-      <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-        <MuiButton size="small" variant="contained" disabled={busy} onClick={onFinish} sx={{ flex: 1 }}>إنهاء الجلسة</MuiButton>
-        <MuiButton size="small" color="secondary" disabled={busy} onClick={onNoShow}>محضرتش</MuiButton>
-      </Stack>
-    </Paper>
-  )
-}
-
-// ─── Collection row ──────────────────────────────────────────────────────────
-
-/**
- * Money still on the street — from any earlier day, not just the one on screen.
- * Taking it is the assistant's job, so the collect button is the loud part.
- */
-function DebtRow({
-  r, sameDay, base, busy, onCollect,
-}: {
-  r: Reservation; sameDay: boolean; base: string; busy: boolean; onCollect: () => void
-}) {
-  return (
-    <Paper variant="outlined" sx={{ p: 1.25, borderColor: '#FDBA74' }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <p className="font-semibold text-sm truncate" style={{ color: C.text }}>
-            {r.client_name || 'بدون اسم'}
-          </p>
-          <p className="text-xs text-gray-500 truncate">
-            {sameDay ? formatTime(r.time) : formatDateShort(r.date)}
-            {' · '}{r.service_name || 'خدمة'}
-          </p>
-        </Box>
-
-        <Box sx={{ textAlign: 'end', flexShrink: 0 }}>
-          <p className="text-[11px] text-gray-400">متبقي</p>
-          <p className="font-bold text-sm tabular-nums" style={{ color: C.amber }}>
-            {formatMoney(dueOf(r))}
-          </p>
-        </Box>
-
-        <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-          <MuiButton size="small" variant="contained" disabled={busy} onClick={onCollect}>
-            تحصيل
-          </MuiButton>
-          <Tooltip title="ملف العميلة">
-            <MuiButton
-              size="small"
-              variant="outlined"
-              component={Link}
-              to={`${base}/patients/${r.client_id}`}
-              aria-label="ملف العميلة"
-              sx={{ minWidth: 0, px: 1 }}
-            >
-              <FolderSharedRounded fontSize="small" />
-            </MuiButton>
-          </Tooltip>
-        </Stack>
-      </Stack>
-    </Paper>
-  )
+/** One line telling the assistant what this patient still needs from her. */
+function MoneyLine({ r, service }: { r: Reservation; service?: Service | null }) {
+  const due = dueOf(r)
+  const [text, color] = !isPriced(r) ? [priceLabel(r, service).text, '#9CA3AF']
+    : due > 0 ? [`متبقي ${formatMoney(due)}`, C.amber] : ['مدفوعة بالكامل', C.green]
+  return <p className="text-[11px] mt-0.5 tabular-nums" style={{ color }}>{text}</p>
 }
 
 // ─── Patient panel ───────────────────────────────────────────────────────────
@@ -745,6 +644,7 @@ function PatientPanel({
   r, service, turn, base, busy, isLaser, seesReports, error, onRetry, data,
   onConfirm, onClose, onArrive, onNoShow, onCancel, onReschedule, onRestore, onWrite,
 }: PanelProps) {
+  const { can } = useAuth()
   const client = data?.client ?? null
   const priced = isPriced(r)
   const total = toNumber(r.price_at_booking)
@@ -767,11 +667,13 @@ function PatientPanel({
   const started = r.date <= todayISO()
   // Correcting a closed session is the partners' call — one taken out of a
   // package included: reopening it is what gives the package its session back.
-  const canClose = started && (open || (r.status === 'completed' && (due > 0 || seesReports)))
+  const canClose = started && (open
+    ? can('close') || can('collect')
+    : r.status === 'completed' && ((due > 0 && can('collect')) || seesReports))
 
   // The order the work is done in. Nothing here blocks the next one: the
   // doctor may have her reasons, so an undone step is marked, not enforced.
-  const steps: Step[] = client && r.status !== 'no_show' ? [
+  const steps: Step[] = client && r.status !== 'no_show' && can('clinical') ? [
     { key: 'medical', label: 'الملف الطبي', done: !medicalStale, onClick: () => onWrite('medical') },
     ...(isLaser ? [
       { key: 'consent', label: 'الموافقة', done: signed, onClick: () => onWrite('consent') },
@@ -780,7 +682,8 @@ function PatientPanel({
     ] : []),
   ] : []
 
-  const closeLabel = !priced ? 'إنهاء الجلسة وتسجيل السعر' : due > 0 ? `تحصيل ${formatMoney(due)}` : 'تعديل الجلسة'
+  const closeLabel = open && !can('close') ? 'تسجيل عربون'
+    : !priced ? 'إنهاء الجلسة وتسجيل السعر' : due > 0 ? `تحصيل ${formatMoney(due)}` : 'تعديل الجلسة'
 
   return (
     <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
@@ -832,7 +735,7 @@ function PatientPanel({
               طلب من الموقع لسه ما اتأكدش — أول ما تأكديه هيتفتح لها ملف.
             </Alert>
           ) : (
-            <SafetyAlerts medical={client?.medical} onEdit={client ? () => onWrite('medical') : undefined} className="mb-5" />
+            <SafetyAlerts medical={client?.medical} onEdit={client && can('clinical') ? () => onWrite('medical') : undefined} className="mb-5" />
           )}
           {client?.notes && (
             <Alert severity="warning" sx={{ mb: 2.5, borderRadius: 2 }}>
@@ -861,15 +764,15 @@ function PatientPanel({
                 variant={priced && due <= 0 ? 'outlined' : 'contained'} size="large" fullWidth
                 disabled={busy} onClick={onClose}
               >
-                {steps.length > 0 && !priced ? `${steps.length + 1}. ${closeLabel}` : closeLabel}
+                {steps.length > 0 && !priced && can('close') ? `${steps.length + 1}. ${closeLabel}` : closeLabel}
               </MuiButton>
             )}
-            {r.status === 'pending' && (
+            {r.status === 'pending' && can('confirm') && (
               <MuiButton variant="contained" color="success" size="large" fullWidth disabled={busy} onClick={onConfirm}>
                 تأكيد الحجز
               </MuiButton>
             )}
-            {r.status === 'no_show' && (
+            {r.status === 'no_show' && can('cancel') && (
               <MuiButton variant="contained" size="large" fullWidth disabled={busy} onClick={onRestore}>
                 جت — رجّعي الحجز
               </MuiButton>
@@ -954,12 +857,12 @@ function PatientPanel({
           {/* The rest — needed now and then, so it stays quiet */}
           <Stack>
             <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
-              {(open || r.status === 'pending') && (
+              {(open || r.status === 'pending') && can('booking') && (
                 <MuiButton variant="outlined" startIcon={<EditCalendarRounded />} disabled={busy} onClick={onReschedule}>
                   تعديل الميعاد
                 </MuiButton>
               )}
-              {client && !isLaser && (
+              {client && !isLaser && can('clinical') && (
                 <MuiButton variant="outlined" disabled={busy} onClick={() => onWrite('consent')}>
                   {signed ? 'موافقة ✓' : 'موافقة'}
                 </MuiButton>
@@ -991,10 +894,10 @@ function PatientPanel({
                   واتساب
                 </MuiButton>
               )}
-              {open && started && (
+              {open && started && can('cancel') && (
                 <MuiButton color="secondary" disabled={busy} onClick={onNoShow}>محضرتش</MuiButton>
               )}
-              {r.status !== 'completed' && (
+              {r.status !== 'completed' && can('cancel') && (
                 <MuiButton color="error" disabled={busy} onClick={onCancel}>إلغاء الحجز</MuiButton>
               )}
             </Stack>

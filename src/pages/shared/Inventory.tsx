@@ -170,6 +170,7 @@ export default function Inventory() {
           </div>
           <DataTable
             columns={columns} rows={rows} getRowId={i => i.id} loading={loading && !data}
+            resetKey={`${branch}|${filter}|${search}`}
             empty={items.length === 0
               ? <EmptyState icon="📦" title="مفيش أصناف في الفرع ده" description="ضيفي المستلزمات اللي عايزة تتابعي كميتها" action={add} />
               : undefined}

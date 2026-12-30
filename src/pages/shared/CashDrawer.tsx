@@ -48,9 +48,15 @@ export default function CashDrawer() {
   const columns: Column<CashClosingRecord>[] = [
     {
       id: 'date', label: 'اليوم', sortValue: c => c.date,
-      render: c => <span className="font-semibold whitespace-nowrap">{formatDateShort(c.date)}</span>,
+      render: c => (
+        <>
+          <p className="font-semibold whitespace-nowrap">{formatDateShort(c.date)}</p>
+          <p className="text-xs text-gray-500">قفلته {c.closed_by_name || '—'}</p>
+          {c.corrected_by_name && <p className="text-xs text-gray-500">صححته {c.corrected_by_name}</p>}
+        </>
+      ),
     },
-    { id: 'opening', label: 'أول اليوم', hideBelow: 'md', render: c => formatMoney(c.opening_cash) },
+    { id: 'opening', label: 'أول اليوم', hideBelow: 'lg', render: c => formatMoney(c.opening_cash) },
     { id: 'system', label: 'كاش السيستم', hideBelow: 'sm', render: c => signed(c.system_cash) },
     { id: 'out', label: 'المسحوب', hideBelow: 'md', render: c => (
       <div>
@@ -73,15 +79,6 @@ export default function CashDrawer() {
           </div>
         )
       },
-    },
-    {
-      id: 'by', label: 'قفلته', hideBelow: 'sm',
-      render: c => (
-        <div className="text-xs text-gray-500">
-          {c.closed_by_name || '—'}
-          {c.corrected_by_name && <p>صححته {c.corrected_by_name}</p>}
-        </div>
-      ),
     },
   ]
 

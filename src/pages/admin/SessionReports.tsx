@@ -5,6 +5,7 @@ import { useLoader } from '../../hooks/useLoader'
 import { useBasePath } from '../../hooks/useBasePath'
 import Modal from '../../components/ui/Modal'
 import PageHeader from '../../components/ui/PageHeader'
+import DataTable, { type Column } from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
 import { Button, Input } from '../../components/ui/Form'
@@ -15,15 +16,12 @@ import { daysAgo, toDate } from '../../utils/formatters'
 import { C } from '../../theme'
 import type { SessionReport } from '../../types'
 
-const PAGE = 24
-
 const dateOf = (r: SessionReport) =>
   toDate(r.session_date)?.toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' }) ?? '—'
 
 export default function SessionReports() {
   const base = useBasePath()
   const [search, setSearch] = useState('')
-  const [shown, setShown] = useState(PAGE)
   const [adding, setAdding] = useState(false)
   const [selected, setSelected] = useState<SessionReport | null>(null)
 
@@ -47,6 +45,32 @@ export default function SessionReports() {
     [data, search]
   )
   const nameOf = (r: SessionReport) => data?.clients.get(r.client_id)?.name ?? 'ملف ممسوح'
+  const columns: Column<SessionReport>[] = [
+    {
+      id: 'client', label: 'العميلة', width: 200, sortValue: nameOf,
+      render: r => <span className="font-semibold" style={{ color: C.text }}>{nameOf(r)}</span>,
+    },
+    {
+      id: 'date', label: 'تاريخ الجلسة', width: 160, sortValue: r => toDate(r.session_date)?.getTime() ?? 0,
+      render: r => <span className="text-gray-600 whitespace-nowrap">{dateOf(r)}</span>,
+    },
+    { id: 'diagnosis', label: 'التشخيص', render: r => <span className="text-gray-600 line-clamp-2">{r.diagnosis || '—'}</span> },
+    {
+      id: 'photos', label: 'الصور', width: 170,
+      render: r => (r.photos?.length ? (
+        <span className="flex gap-1.5 items-center">
+          {r.photos.slice(0, 3).map(url => (
+            <img key={url} src={url} alt="" loading="lazy" className="w-9 h-9 object-cover rounded-lg" />
+          ))}
+          {r.photos.length > 3 && <span className="text-xs text-gray-500">+{r.photos.length - 3}</span>}
+        </span>
+      ) : <span className="text-gray-400">—</span>),
+    },
+    {
+      id: 'open', label: '', align: 'left', width: 80,
+      render: r => <Button size="sm" variant="outline" onClick={() => setSelected(r)}>عرض</Button>,
+    },
+  ]
   const add = <Button onClick={() => setAdding(true)} disabled={!data}>+ تقرير جديد</Button>
 
   return (
@@ -61,39 +85,12 @@ export default function SessionReports() {
           <>
             <Input
               aria-label="بحث" value={search} className="mb-4 sm:max-w-sm" placeholder="بحث باسم العميلة أو التليفون"
-              onChange={e => { setSearch(e.target.value); setShown(PAGE) }}
+              onChange={e => setSearch(e.target.value)}
             />
             {visible.length === 0 ? (
               <EmptyState icon="🔍" title="مفيش نتائج" description="جربي اسم أو رقم تاني" />
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {visible.slice(0, shown).map(r => (
-                  <button
-                    key={r.id} type="button" onClick={() => setSelected(r)}
-                    className="text-start bg-white rounded-2xl p-4 sm:p-5 shadow-sm border hover:border-[#8B3A52]/40 transition-colors"
-                    style={{ borderColor: C.primarySoft }}
-                  >
-                    <p className="font-semibold text-sm" style={{ color: C.text }}>{nameOf(r)}</p>
-                    <p className="text-xs text-gray-400 mb-2">{dateOf(r)}</p>
-                    <p className="text-sm text-gray-600 line-clamp-2">{r.diagnosis}</p>
-                    {!!r.photos?.length && (
-                      <div className="flex gap-1.5 mt-3">
-                        {r.photos.slice(0, 3).map(url => (
-                          <img key={url} src={url} alt="" loading="lazy" className="w-12 h-12 object-cover rounded-lg" />
-                        ))}
-                        {r.photos.length > 3 && (
-                          <span className="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center text-xs text-gray-500">+{r.photos.length - 3}</span>
-                        )}
-                      </div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-            {visible.length > shown && (
-              <div className="text-center mt-5">
-                <Button variant="outline" onClick={() => setShown(n => n + PAGE)}>عرض المزيد ({visible.length - shown})</Button>
-              </div>
+              <DataTable columns={columns} rows={visible} getRowId={r => r.id} resetKey={search} onRowClick={setSelected} />
             )}
           </>
         )}

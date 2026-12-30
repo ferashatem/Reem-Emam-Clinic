@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import { addDeviceLog, DEVICE_STATUS, getDeviceLogs, LOG_KIND, saveDevice, setDeviceCounter } from '../../services/devices'
 import { useAuth } from '../../context/AuthContext'
 import { messageFor, useLoader } from '../../hooks/useLoader'
+import DataTable from '../ui/DataTable'
 import { ErrorState, LoadingBlock } from '../ui/Feedback'
 import { Field, Input, Select, Textarea } from '../ui/Form'
 import { asBranch } from '../../utils/branches'
@@ -245,22 +246,24 @@ export function DeviceHistory({ device }: { device: Device }) {
   return (
     <div>
       <p className="text-sm text-gray-600 mb-4">إجمالي تكلفة الصيانة المسجلة: <strong>{formatMoney(spent)}</strong></p>
-      <ul className="space-y-3">
-        {data.map(l => (
-          <li key={l.id} className="rounded-xl border p-3" style={{ borderColor: C.primarySoft }}>
-            <div className="flex justify-between gap-3 text-sm">
-              <strong style={{ color: C.text }}>{LOG_KIND[l.kind] ?? l.kind}</strong>
-              <span className="text-gray-500 text-xs">{formatDateShort(l.date)}</span>
-            </div>
-            <p className="text-sm text-gray-600 mt-1 wrap-break-word">{l.description}</p>
-            <p className="text-xs text-gray-500 mt-1.5">
-              العداد {count(toNumber(l.shots_at))}
-              {toNumber(l.cost) > 0 && ` · ${formatMoney(l.cost)}`}
-              {l.created_by_name && ` · ${l.created_by_name}`}
-            </p>
-          </li>
-        ))}
-      </ul>
+      <DataTable
+        rows={data} getRowId={l => l.id} rowsPerPageOptions={[5, 10, 25]} minWidth={440}
+        columns={[
+          { id: 'date', label: 'التاريخ', width: 110, render: l => <span className="text-gray-500 whitespace-nowrap">{formatDateShort(l.date)}</span> },
+          {
+            id: 'what', label: 'اللي حصل',
+            render: l => (
+              <>
+                <strong style={{ color: C.text }}>{LOG_KIND[l.kind] ?? l.kind}</strong>
+                <p className="text-gray-600 wrap-break-word">{l.description}</p>
+                {l.created_by_name && <p className="text-xs text-gray-500">{l.created_by_name}</p>}
+              </>
+            ),
+          },
+          { id: 'shots', label: 'العداد', width: 90, render: l => count(toNumber(l.shots_at)) },
+          { id: 'cost', label: 'التكلفة', width: 90, render: l => (toNumber(l.cost) > 0 ? formatMoney(l.cost) : '—') },
+        ]}
+      />
     </div>
   )
 }

@@ -42,6 +42,29 @@ service cloud.firestore {
       return isSuperAdmin() || isAdmin() || isStaff();
     }
 
+    // The owner ticks what each desk account may do («الفريق»). Only an explicit
+    // `false` takes something away, so accounts from before keep working. The
+    // names are the ones in src/utils/permissions.ts.
+    function can(permission) {
+      return isAdminOrSuperAdmin() ||
+        (isStaff() && getUserData().get('permissions', {}).get(permission, true) == true);
+    }
+
+    // The listed price of a service, or of the one it is a type of. 0 = none.
+    function listPrice(serviceId) {
+      let path = /databases/$(database)/documents/services/$(serviceId);
+      let own = exists(path) ? get(path).data : {};
+      return own.get('price', 0) is number && own.get('price', 0) > 0
+        ? own.price
+        : own.get('parent_id', null) is string ? parentPrice(own.parent_id) : 0;
+    }
+
+    function parentPrice(serviceId) {
+      let path = /databases/$(database)/documents/services/$(serviceId);
+      let price = exists(path) ? get(path).data.get('price', 0) : 0;
+      return price is number ? price : 0;
+    }
+
     function isShortString(value, maxLen) {
       return value is string && value.size() > 0 && value.size() <= maxLen;
     }
@@ -141,9 +164,17 @@ service cloud.firestore {
     // ── Patient files — internal only, never exposed to the public site ─────
     match /clients/{clientId} {
       allow read: if isTeam();
-      allow create, update: if isTeam() &&
-        isShortString(request.resource.data.name, 80) &&
-        isShortString(request.resource.data.phone, 20) &&
+      function validClient() {
+        return isShortString(request.resource.data.name, 80) &&
+          isShortString(request.resource.data.phone, 20);
+      }
+      // Booking somebody new, or confirming her request, opens her file.
+      allow create: if validClient() &&
+        (can('clients') || can('booking') || can('confirm')) &&
+        (isAdminOrSuperAdmin() || request.resource.data.get('deleted_at', null) == null);
+      allow update: if validClient() &&
+        (changed().hasOnly(['medical']) ? can('clinical')
+          : can('clients') && (!changed().hasAny(['medical']) || can('clinical'))) &&
         // Hiding a patient's file is the partners' call.
         (isAdminOrSuperAdmin() || request.resource.data.get('deleted_at', null) == null);
       allow delete: if false;
@@ -151,11 +182,6 @@ service cloud.firestore {
 
     // ── Reservations ────────────────────────────────────────────────────────
     match /reservations/{reservationId} {
-      function hourAfter() {
-        let d = request.resource.data;
-        return getAfter(/databases/$(database)/documents/availability/$(d.branch == 'consult' ? d.date + '_consult' : d.date)).data.used[d.time];
-      }
-
       function clinicTakesBookings() {
         let path = /databases/$(database)/documents/settings/public;
         return !exists(path) || (
@@ -189,28 +215,26 @@ service cloud.firestore {
           d.keys().size() <= 20;
       }
 
-      // The hour is claimed in the same write, and still holds 60 minutes.
-      function claimsHerHour() {
-        let d = request.resource.data;
-        return d.duration_minutes is int && d.duration_minutes > 0 && (
-          (d.duration_minutes <= 60 && hourAfter() >= d.duration_minutes && hourAfter() <= 60) ||
-          (d.duration_minutes > 60 && d.duration_minutes <= 180 && claimsWholeHours()));
-      }
-
-      // Longer than an hour: every hour it reaches into was empty and is now
-      // full, and the last one still starts before closing.
-      function claimsWholeHours() {
+      // An hour takes two clients, each written as 30 of its 60 minutes. The
+      // place is claimed in the same write, on top of whoever is there already;
+      // a longer session claims one in every hour it reaches into, and the last
+      // of them still starts before closing.
+      function claimsHerHours() {
         let d = request.resource.data;
         let hours = ['09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00'];
         let first = int(d.time[0:2]) - 9;
-        let long = d.duration_minutes > 120;
         let path = /databases/$(database)/documents/availability/$(d.branch == 'consult' ? d.date + '_consult' : d.date);
         let before = exists(path) ? get(path).data.get('used', {}) : {};
         let after = getAfter(path).data.used;
-        return first + (long ? 2 : 1) <= 11 &&
-          before.get(hours[first], 0) == 0 && after[hours[first]] == 60 &&
-          before.get(hours[first + 1], 0) == 0 && after[hours[first + 1]] == 60 &&
-          (!long || (before.get(hours[first + 2], 0) == 0 && after[hours[first + 2]] == 60));
+        return d.duration_minutes is int && d.duration_minutes > 0 && d.duration_minutes <= 180 &&
+          first + (d.duration_minutes > 120 ? 2 : d.duration_minutes > 60 ? 1 : 0) <= 11 &&
+          takesPlace(before, after, hours[first]) &&
+          (d.duration_minutes <= 60 || takesPlace(before, after, hours[first + 1])) &&
+          (d.duration_minutes <= 120 || takesPlace(before, after, hours[first + 2]));
+      }
+
+      function takesPlace(before, after, hour) {
+        return after[hour] >= before.get(hour, 0) + 30 && after[hour] <= 60;
       }
 
       function validBooking() {
@@ -237,18 +261,52 @@ service cloud.firestore {
           (d.get('deleted_at', null) == null && d.status != 'cancelled');
       }
 
+      function touches(fields) {
+        return changed().hasAny(fields);
+      }
+
+      // Each kind of change to a booking asks for its own permission.
+      function deskMay() {
+        return isAdminOrSuperAdmin() || (
+          (!touches(['date', 'time', 'service_id', 'service_name', 'branch', 'duration_minutes', 'notes']) || can('booking')) &&
+          (!touches(['client_id']) || can('booking') || can('confirm')) &&
+          (!touches(['client_name', 'client_phone']) || can('booking') || can('confirm') || can('clients')) &&
+          (!touches(['reminded_at', 'reminded_for', 'review_asked_at']) || can('follow_ups')) &&
+          (!touches(['deleted_at']) || can('cancel')) &&
+          (!touches(['status']) || mayMoveTo(request.resource.data.status)) &&
+          (!touches(['price_at_booking', 'priced_at', 'discount', 'package_id', 'performed_by', 'completed_at']) ||
+            (can('close') && atListPrice()))
+        );
+      }
+
+      function mayMoveTo(status) {
+        return status == 'completed' ? can('close')
+          : status == 'confirmed' && resource.data.status == 'pending' ? can('confirm')
+          : can('cancel');
+      }
+
+      // Without «خصم» a session closes at its listed price, or out of a package.
+      function atListPrice() {
+        let d = request.resource.data;
+        return can('discount') || d.get('package_id', null) != null ||
+          (d.get('discount', 0) == 0 && (
+            // An old booking may carry a price agreed before sessions were closed here.
+            (resource.data.get('price_at_booking', 0) > 0 && d.price_at_booking >= resource.data.price_at_booking) ||
+            d.price_at_booking >= listPrice(d.service_id) - 0.01));
+      }
+
       // Patient names and phones live here — team eyes only.
       allow read: if isTeam();
 
       allow create: if
-        (isTeam() && signedBy('admin_id') && validBooking() &&
+        (can('booking') && signedBy('admin_id') && validBooking() &&
           isDate(request.resource.data.date) &&
           isBranch(request.resource.data.branch) &&
           request.resource.data.paid_amount == 0 &&
           request.resource.data.status == 'confirmed') ||
-        (isPublicBookingRequest() && claimsHerHour() && clinicTakesBookings());
+        (isPublicBookingRequest() && claimsHerHours() && clinicTakesBookings());
 
-      allow update: if isTeam() && validBooking() && closedStaysClosed() &&
+      allow update: if isTeam() && validBooking() && closedStaysClosed() && deskMay() &&
         // Only a write that touches these has to answer for them, so a legacy
         // booking that already breaks the rule can still be repaired.
         (!changed().hasAny(['status', 'deleted_at']) || paidStaysVisible()) &&
@@ -262,8 +320,8 @@ service cloud.firestore {
     // /reservations (patient names and phones live there). So this holds one
     // doc per date *per line*: `2026-08-01` for the laser centre it has always
     // described, `2026-08-01_consult` for the كشف clinic beside it —
-    // { used: { '13:00': 45 }, taken: ['13:00'] }, how many of each hour's 60
-    // minutes are spoken for, and the hours with none left.
+    // { used: { '13:00': 60 }, taken: ['13:00'] }, how much of each hour is
+    // spoken for (30 of 60 per client), and the hours with no place left.
     //
     // Keying the line into the document id is what keeps the two rooms apart
     // here: a visitor's write below can only ever move hours of the one day
@@ -320,12 +378,12 @@ service cloud.firestore {
     // ── Laser sheets — machine settings and how the skin took them ──────────
     match /treatments/{id} {
       allow read: if isTeam();
-      allow create: if isTeam() && signedBy('operator_id') &&
+      allow create: if can('clinical') && signedBy('operator_id') &&
         isDate(request.resource.data.date) &&
         isShortString(request.resource.data.client_id, 60) &&
         request.resource.data.areas is list && request.resource.data.areas.size() <= 30;
       // Whoever wrote it may fix it; hiding one is the partners' call.
-      allow update: if isTeam() &&
+      allow update: if can('clinical') &&
         (isAdminOrSuperAdmin() ||
           (resource.data.operator_id == request.auth.uid &&
             !changed().hasAny(['deleted_at', 'operator_id', 'client_id'])));
@@ -335,7 +393,7 @@ service cloud.firestore {
     // ── Signed consents — evidence, so they are never edited ────────────────
     match /consents/{id} {
       allow read: if isTeam();
-      allow create: if isTeam() && signedBy('created_by') &&
+      allow create: if can('clinical') && signedBy('created_by') &&
         isShortString(request.resource.data.signer_name, 80) &&
         isShortString(request.resource.data.signature, 300000) &&
         isShortString(request.resource.data.body, 10000);
@@ -346,8 +404,13 @@ service cloud.firestore {
 
     match /follow_ups/{id} {
       allow read: if isTeam();
-      allow create: if isTeam() && signedBy('created_by') && isDate(request.resource.data.due_date);
-      allow update: if isTeam() && request.resource.data.status in ['open', 'done', 'dismissed'];
+      // A laser sheet opens, moves and closes the reminder that hangs on it.
+      allow create: if signedBy('created_by') && isDate(request.resource.data.due_date) &&
+        (can('follow_ups') || (can('clinical') && request.resource.data.source == 'treatment'));
+      allow update: if (can('follow_ups') ||
+          (can('clinical') && resource.data.get('source', '') == 'treatment') ||
+          (can('clients') && changed().hasOnly(['client_name', 'client_phone']))) &&
+        request.resource.data.status in ['open', 'done', 'dismissed'];
       allow delete: if isSuperAdmin();
     }
 
@@ -380,7 +443,7 @@ service cloud.firestore {
       }
 
       allow read: if isTeam();
-      allow create: if isTeam() && signedBy('staff_id') && validPayment() &&
+      allow create: if can('collect') && signedBy('staff_id') && validPayment() &&
         (request.resource.data.kind == 'payment' || isAdminOrSuperAdmin()) &&
         monthOpen(request.resource.data.branch, request.resource.data.month) && lands();
       // A payment is never edited — only struck out, by a partner, with a reason.
@@ -427,8 +490,15 @@ service cloud.firestore {
             getAfter(path).data.package_id == null);
       }
 
+      // Under the offer's own price is a discount like any other.
+      function atOfferPrice() {
+        let d = request.resource.data;
+        return can('discount') ||
+          d.price >= get(/databases/$(database)/documents/packages/$(d.template_id)).data.price - 0.01;
+      }
+
       allow read: if isTeam();
-      allow create: if isTeam() && signedBy('sold_by') && validPackage() &&
+      allow create: if can('packages') && atOfferPrice() && signedBy('sold_by') && validPackage() &&
         request.resource.data.sessions_used == 0 &&
         request.resource.data.status == 'active' &&
         (request.resource.data.paid_amount == 0 ||
@@ -501,7 +571,7 @@ service cloud.firestore {
           same(getAfter(/databases/$(database)/documents/expenses/$('cash_' + id)).data.amount, out));
       }
 
-      allow create: if isTeam() && signedBy('closed_by') && addsUp() && spendingIsBooked();
+      allow create: if can('cash') && signedBy('closed_by') && addsUp() && spendingIsBooked();
       // A count, once handed in, is only corrected by a partner — who signs
       // beside the original, never over it.
       allow update: if isAdminOrSuperAdmin() && signedBy('corrected_by') && addsUp() &&
@@ -516,7 +586,7 @@ service cloud.firestore {
       // The counter is an odometer: a laser sheet adds to it, nobody winds it back.
       allow update: if request.resource.data.shots_count >= resource.data.shots_count &&
         (isAdminOrSuperAdmin() ||
-          (isStaff() && changed().hasOnly(['shots_count', 'last_treatment_id'])));
+          (isStaff() && can('clinical') && changed().hasOnly(['shots_count', 'last_treatment_id'])));
       allow delete: if false;
     }
 
@@ -541,7 +611,7 @@ service cloud.firestore {
       allow create: if isAdminOrSuperAdmin() && request.resource.data.quantity >= 0;
       allow update: if request.resource.data.quantity >= 0 && moveIsBacked() &&
         (isAdminOrSuperAdmin() ||
-          (isStaff() && changed().hasOnly(['quantity', 'last_movement_id'])));
+          (isStaff() && can('inventory') && changed().hasOnly(['quantity', 'last_movement_id'])));
       allow delete: if false;
     }
 
@@ -558,7 +628,7 @@ service cloud.firestore {
             (d.kind == 'adjust' && d.delta != 0));
       }
 
-      allow create: if isTeam() && signedBy('created_by') && matchesShelf() &&
+      allow create: if can('inventory') && signedBy('created_by') && matchesShelf() &&
         // Correcting the count by hand is the partners' call.
         (request.resource.data.kind in ['in', 'out'] || isAdminOrSuperAdmin()) &&
         getAfter(/databases/$(database)/documents/inventory/$(request.resource.data.item_id)).data.last_movement_id == id;

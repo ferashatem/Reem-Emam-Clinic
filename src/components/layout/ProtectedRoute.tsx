@@ -2,6 +2,7 @@ import { Navigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { ErrorState, Spinner } from '../ui/Feedback'
 import { C } from '../../theme'
+import { STAFF_SCREENS } from '../../utils/permissions'
 
 interface Props {
   children: React.ReactNode
@@ -13,6 +14,12 @@ function homeFor(role: string) {
   if (role === 'admin') return '/admin/dashboard'
   if (role === 'staff') return '/staff/clinic-day'
   return '/login'
+}
+
+/** A desk screen the owner may have switched off for this account. */
+export function DeskScreen({ name, children }: { name: string; children: React.ReactNode }) {
+  const { can } = useAuth()
+  return STAFF_SCREENS[name].some(can) ? <>{children}</> : <Navigate to="/staff/clinic-day" replace />
 }
 
 export default function ProtectedRoute({ children, role }: Props) {

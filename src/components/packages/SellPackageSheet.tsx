@@ -32,7 +32,8 @@ export default function SellPackageSheet({ open, ...props }: Props) {
 }
 
 function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open'>) {
-  const { userProfile } = useAuth()
+  const { userProfile, can } = useAuth()
+  const canCollect = can('collect')
   const { data, loading, error, reload } = useLoader(async () => {
     const [templates, clients] = await Promise.all([
       getPackageTemplates(), given ? Promise.resolve([]) : getClients(),
@@ -57,7 +58,7 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
   const priceValue = parseAmount(price, 'سعر الباكدچ')
   const total = priceValue.ok ? priceValue.value : 0
   // Opens on the whole price; clearing it means she pays later.
-  const amount = amountText ?? (total > 0 ? String(total) : '')
+  const amount = !canCollect ? '' : amountText ?? (total > 0 ? String(total) : '')
   const payingNothing = amount.trim() === '' || Number(normalizeDigits(amount)) === 0
   const amountValue = payingNothing ? null : parseAmount(amount, 'المبلغ المدفوع')
   const paying = amountValue?.ok ? amountValue.value : 0
@@ -164,16 +165,16 @@ function Sheet({ onClose, onSold, client: given, templateId }: Omit<Props, 'open
                 hint={priceValue.ok && total !== template.price ? `السعر الأصلي ${formatMoney(template.price)}` : undefined}
               >
                 <MoneyInput
-                  label="السعر المتفق عليه" value={price} invalid={!!errors.price}
+                  label="السعر المتفق عليه" value={price} invalid={!!errors.price} disabled={!can('discount')}
                   onChange={v => { setPriceText(v); setAmountText(null); setErrors({}) }}
                 />
               </Field>
-              <Field label="المدفوع دلوقتي (جنيه)" error={errors.amount} hint="سيبيه فاضي لو هتدفع بعدين">
+              {canCollect ? <Field label="المدفوع دلوقتي (جنيه)" error={errors.amount} hint="سيبيه فاضي لو هتدفع بعدين">
                 <MoneyInput
                   label="المدفوع دلوقتي" value={amount} invalid={!!errors.amount}
                   onChange={v => { setAmountText(v); setErrors({}) }}
                 />
-              </Field>
+              </Field> : <Notice>الباكدچ هتتباع من غير دفع، والمبلغ هيفضل عليها لحد ما حد يحصّله.</Notice>}
               {paying > 0 && (
                 <>
                   <MethodPicker value={method} error={errors.method} onChange={m => { setMethod(m); setErrors({}) }} />

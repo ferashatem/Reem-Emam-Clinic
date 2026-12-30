@@ -5,6 +5,7 @@ import { getAdmins } from '../../services/firestore'
 import { messageFor, useLoader } from '../../hooks/useLoader'
 import toast from 'react-hot-toast'
 import PageHeader from '../../components/ui/PageHeader'
+import DataTable, { type Column } from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
 import { Button, Input, Select } from '../../components/ui/Form'
@@ -17,6 +18,13 @@ function when(e: AuditEntry): string {
   if (!at) return '—'
   return `${formatDateShort(toISODate(at))} — ${formatTime(`${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`)}`
 }
+
+const columns: Column<AuditEntry>[] = [
+  { id: 'at', label: 'إمتى', width: 190, render: e => <span className="text-gray-600 whitespace-nowrap">{when(e)}</span> },
+  { id: 'action', label: 'العملية', width: 170, render: e => <strong style={{ color: C.primary }}>{actionLabel(e.action)}</strong> },
+  { id: 'summary', label: 'التفاصيل', render: e => <span className="wrap-break-word" style={{ color: C.text }}>{e.summary}</span> },
+  { id: 'actor', label: 'مين عملها', width: 150, render: e => <span className="text-gray-600">{e.actor_name || '—'}</span> },
+]
 
 export default function AuditLog() {
   const [action, setAction] = useState('')
@@ -80,18 +88,7 @@ function Entries({ action, actorId, search }: { action: string; actorId: string;
           description={done ? 'مفيش حاجة بالاختيارات دي' : 'مفيش حاجة في اللي اتحمّل لحد دلوقتي — حمّلي الأقدم'}
         />
       ) : (
-        <ol className="space-y-2.5">
-          {rows.map(e => (
-            <li key={e.id} className="bg-white rounded-xl border p-3 sm:p-4" style={{ borderColor: C.primarySoft }}>
-              <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
-                <strong className="text-sm" style={{ color: C.primary }}>{actionLabel(e.action)}</strong>
-                <span className="text-xs text-gray-500">{when(e)}</span>
-              </div>
-              <p className="text-sm mt-1 wrap-break-word" style={{ color: C.text }}>{e.summary}</p>
-              <p className="text-xs text-gray-500 mt-1">{e.actor_name || '—'}</p>
-            </li>
-          ))}
-        </ol>
+        <DataTable columns={columns} rows={rows} getRowId={e => e.id} resetKey={search} rowsPerPageOptions={[15, 30, 60]} />
       )}
       <div className="text-center mt-5">
         {done

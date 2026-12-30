@@ -137,8 +137,8 @@ export default function Booking() {
   /** How much of an hour this booking will take. */
   const minutes = sessionMinutes(picked, services)
 
-  // An hour holds 60 minutes. A half-hour session sitting in it leaves room for
-  // a shorter one, so what counts as "taken" depends on the service she picked.
+  // An hour takes two clients. A session longer than one needs a place in every
+  // hour it reaches into, so what counts as "taken" depends on the service she picked.
   const slots = useMemo(
     () => CLINIC_SLOTS.map(slot => {
       const used = usage[slot] ?? 0

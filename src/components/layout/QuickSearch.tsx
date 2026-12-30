@@ -1,5 +1,6 @@
 import { useMemo, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../../context/AuthContext'
 import { useBasePath } from '../../hooks/useBasePath'
 import { useLoader } from '../../hooks/useLoader'
 import { useBookingDesk } from '../desk/bookingDesk'
@@ -17,6 +18,7 @@ const SHOWN = 8
 /** Somebody is on the phone: her file or a booking, from any screen. */
 export default function QuickSearch({ onClose }: { onClose: () => void }) {
   const base = useBasePath()
+  const canBook = useAuth().can('booking')
   const navigate = useNavigate()
   const openBooking = useBookingDesk()
   const [search, setSearch] = useState('')
@@ -53,12 +55,12 @@ export default function QuickSearch({ onClose }: { onClose: () => void }) {
       <div className="mt-3 min-h-40">
         {error ? <ErrorState message={error} onRetry={reload} />
           : loading ? <LoadingBlock />
-          : !typed ? <p className="text-sm text-gray-500 text-center py-10">اكتبي اسمها أو رقمها، وافتحي ملفها أو احجزي لها على طول.</p>
+          : !typed ? <p className="text-sm text-gray-500 text-center py-10">{canBook ? 'اكتبي اسمها أو رقمها، وافتحي ملفها أو احجزي لها على طول.' : 'اكتبي اسمها أو رقمها، وافتحي ملفها.'}</p>
           : found.length === 0 ? (
             <div className="text-center py-8 space-y-4">
               <p className="text-sm text-gray-500">مفيش عميلة بالاسم أو الرقم ده</p>
               <div className="flex flex-wrap justify-center gap-2">
-                <Button size="sm" onClick={bookNew}>+ حجز لعميلة جديدة</Button>
+                {canBook && <Button size="sm" onClick={bookNew}>+ حجز لعميلة جديدة</Button>}
                 <Button size="sm" variant="outline" onClick={() => setTries(t => t + 1)}>حدّثي القايمة</Button>
               </div>
             </div>
@@ -71,7 +73,7 @@ export default function QuickSearch({ onClose }: { onClose: () => void }) {
                       <span className="block text-sm font-semibold truncate" style={{ color: C.text }}>{c.name || 'بدون اسم'}</span>
                       <span className="block text-xs text-gray-500" dir="ltr" style={{ textAlign: 'right' }}>{c.phone}</span>
                     </button>
-                    <Button size="sm" variant="outline" aria-label={`حجز لـ ${c.name}`} onClick={() => book({ clientId: c.id })}>حجز</Button>
+                    {canBook && <Button size="sm" variant="outline" aria-label={`حجز لـ ${c.name}`} onClick={() => book({ clientId: c.id })}>حجز</Button>}
                   </li>
                 ))}
               </ul>

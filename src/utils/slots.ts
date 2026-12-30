@@ -2,13 +2,20 @@ import type { Reservation } from '../types'
 import { todayISO } from './formatters'
 
 /**
- * The clinic runs 09:00 → 21:00 and takes one client per hour, so the working
+ * The clinic runs 09:00 → 21:00 and takes two clients per hour, so the working
  * day is a fixed list of hourly slots. A session starting at 20:00 is the last
  * one — it ends exactly at closing.
  */
 export const CLINIC_OPEN_HOUR = 9
 export const CLINIC_CLOSE_HOUR = 21
 export const SLOT_MINUTES = 60
+/** How many clients an hour takes, in each room, however long their sessions run. */
+export const CLIENTS_PER_HOUR = 2
+/**
+ * What one client takes out of an hour. The day's load has always been kept in
+ * minutes of 60, by the site and by the rules, so a place is written as its share.
+ */
+export const PLACE_MINUTES = SLOT_MINUTES / CLIENTS_PER_HOUR
 /** The longest session that can be booked. The rules allow a visitor the same three hours. */
 export const MAX_SESSION_MINUTES = 180
 
@@ -59,23 +66,20 @@ export function minutesOf(
 }
 
 /**
- * The hours a session starting at `slot` holds, and how much of each. One that
- * fits in an hour shares it; a longer one takes every hour it reaches into
- * whole — otherwise somebody could be booked at 2:00 onto a laser that is busy
- * until half past.
+ * The hours a session starting at `slot` holds: one place in each hour it
+ * reaches into, so an hour and a half is one of the two clients in both.
  */
 export function hoursHeld(slot: string, minutes: number): { slot: string; minutes: number }[] {
-  if (minutes <= SLOT_MINUTES) return [{ slot, minutes: Math.max(0, minutes) }]
+  if (minutes <= SLOT_MINUTES) return [{ slot, minutes: PLACE_MINUTES }]
   const first = Number(slot.slice(0, 2))
   return Array.from({ length: Math.ceil(minutes / SLOT_MINUTES) }, (_, i) => ({
-    slot: `${String(first + i).padStart(2, '0')}:00`, minutes: SLOT_MINUTES,
+    slot: `${String(first + i).padStart(2, '0')}:00`, minutes: PLACE_MINUTES,
   }))
 }
 
 /**
- * Minutes already committed inside each hour of `date`. An hour holds 60 of
- * them, so a half-hour session leaves the other half open to someone whose
- * session is short enough to fit in it.
+ * What is already taken of each hour of `date`: `PLACE_MINUTES` for every client
+ * in it. At 60 it is full.
  *
  * `reservations` must already be narrowed to a single line — pass it through
  * `reservationsOfBranch` first. The laser room and the كشف room run side by
@@ -83,8 +87,8 @@ export function hoursHeld(slot: string, minutes: number): { slot: string; minute
  * together would turn two free rooms into none.
  *
  * `minutesFor` supplies the length for a booking that never stored one — pass
- * it wherever the services are on hand, so an old booking takes what its
- * service actually runs to instead of blocking the whole hour.
+ * it wherever the services are on hand, so an old long booking holds every hour
+ * its service runs into.
  */
 export function slotUsage(
   reservations: Reservation[],
@@ -107,7 +111,7 @@ export function slotUsage(
   return used
 }
 
-/** Whether a session of `minutes` still fits in an hour that's `used` deep. */
+/** Whether `minutes` more still fit in an hour that's `used` deep. */
 export function fitsInSlot(used: number, minutes: number): boolean {
   return used + Math.max(0, minutes) <= SLOT_MINUTES
 }
@@ -119,9 +123,9 @@ export function fitsAt(usedIn: (slot: string) => number | undefined, slot: strin
     (hours.length === 1 || CLINIC_SLOTS.includes(hours[hours.length - 1].slot))
 }
 
-/** What's left of an hour, never below zero. */
-export function freeMinutes(used: number): number {
-  return Math.max(0, SLOT_MINUTES - used)
+/** How many more clients an hour can take. */
+export function freePlaces(used: number): number {
+  return Math.max(0, Math.floor((SLOT_MINUTES - used) / PLACE_MINUTES))
 }
 
 /**

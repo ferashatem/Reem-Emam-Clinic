@@ -84,8 +84,8 @@ export default function PublicBookingModal({ service, options = [], onClose }: P
   const catalogue = service ? [service, ...options] : options
   const minutes = sessionMinutes(chosenService, catalogue)
 
-  // An hour holds 60 minutes. A half-hour session sitting in it leaves room for
-  // a shorter one, so what counts as "taken" depends on what she picked.
+  // An hour takes two clients. A session longer than one needs a place in every
+  // hour it reaches into, so what counts as "taken" depends on what she picked.
   const slots = useMemo(
     () => CLINIC_SLOTS.map(slot => {
       const used = usage[slot] ?? 0

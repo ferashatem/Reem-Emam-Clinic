@@ -254,7 +254,7 @@ export default function Patients() {
 
   const filtering = !!search.trim() || filter !== 'all'
   return (
-    <div dir="rtl" className="h-full min-h-0 flex flex-col">
+    <div dir="rtl">
       <PageHeader
         title="العميلات"
         subtitle={`${rows.length} ملف عميلة`}
@@ -264,12 +264,12 @@ export default function Patients() {
       {error ? (
         <ErrorState message={error} onRetry={reload} />
       ) : (
-        <div className="flex-1 min-h-80">
+        <div>
           <DataTable
-            fill
             header={tableHeader}
             columns={columns}
             rows={visible}
+            resetKey={`${filter}|${search}`}
             getRowId={r => r.client.id}
             loading={loading && !data}
             onRowClick={r => navigate(`${base}/patients/${r.client.id}`)}

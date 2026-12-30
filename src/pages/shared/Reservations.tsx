@@ -61,7 +61,7 @@ const isSettled = (r: Reservation) =>
   r.status === 'completed' || r.status === 'cancelled' || r.status === 'no_show'
 
 export default function StaffReservations() {
-  const { userProfile } = useAuth()
+  const { userProfile, can } = useAuth()
   const { confirm, dialog } = useConfirm()
   const base = useBasePath()
   const navigate = useNavigate()
@@ -278,10 +278,11 @@ export default function StaffReservations() {
    */
   function primaryAction(r: Reservation) {
     if (r.status === 'pending') {
+      if (!can('confirm')) return null
       return { label: 'تأكيد', color: 'success' as const, onClick: () => handleConfirm(r) }
     }
     if (r.status === 'completed' && isPriced(r)) {
-      return dueOf(r) > 0
+      return dueOf(r) > 0 && can('collect')
         ? { label: `تحصيل ${formatMoney(dueOf(r))}`, color: 'primary' as const, onClick: () => setClosing(r) }
         : null
     }
@@ -291,7 +292,7 @@ export default function StaffReservations() {
       return { label: 'تسعير', color: 'primary' as const, onClick: () => setClosing(r) }
     }
     // A session can't be closed before its day comes
-    return r.status === 'confirmed' && r.date <= todayISO()
+    return r.status === 'confirmed' && r.date <= todayISO() && can('close')
       ? { label: 'إنهاء الجلسة', color: 'primary' as const, onClick: () => setClosing(r) }
       : null
   }
@@ -389,22 +390,23 @@ export default function StaffReservations() {
             label: 'تعديل',
             icon: <EditRounded fontSize="small" />,
             onClick: () => openBooking({ target: r }),
-            hidden: settled,
+            hidden: settled || !can('booking'),
           },
           {
             // Ahead of the day there's nothing to close, only a deposit to take
             label: toNumber(r.paid_amount) > 0 ? 'العربون' : 'تسجيل عربون',
             icon: <PaymentsRounded fontSize="small" />,
             onClick: () => setClosing(r),
-            hidden: r.status === 'confirmed'
-              ? r.date <= todayISO()
-              : collecting || !['cancelled', 'no_show'].includes(r.status) || toNumber(r.paid_amount) <= 0,
+            // …unless closing isn't hers, and a deposit is all she can take that day
+            hidden: !can('collect') || (r.status === 'confirmed'
+              ? r.date <= todayISO() && can('close')
+              : collecting || !['cancelled', 'no_show'].includes(r.status) || toNumber(r.paid_amount) <= 0),
           },
           {
             label: 'رجوع الحجز',
             icon: <UndoRounded fontSize="small" />,
             onClick: () => handleBringBack(r),
-            hidden: (r.status !== 'cancelled' && r.status !== 'no_show') || !r.client_id,
+            hidden: (r.status !== 'cancelled' && r.status !== 'no_show') || !r.client_id || !can('cancel'),
           },
           { label: 'واتساب', icon: <WhatsAppIcon fontSize="small" />, href: wa, hidden: !wa, onClick: () => {} },
           {
@@ -417,14 +419,14 @@ export default function StaffReservations() {
             label: 'محضرتش',
             icon: <PersonOffRounded fontSize="small" />,
             onClick: () => handleNoShow(r),
-            hidden: r.status !== 'confirmed' || !isPastSlot(r.date, r.time),
+            hidden: r.status !== 'confirmed' || !isPastSlot(r.date, r.time) || !can('cancel'),
             danger: true,
           },
           {
             label: 'إلغاء الحجز',
             icon: <CancelOutlined fontSize="small" />,
             onClick: () => askCancel(r),
-            hidden: settled,
+            hidden: settled || !can('cancel'),
             danger: true,
           },
           {
@@ -466,7 +468,7 @@ export default function StaffReservations() {
    * the page header: it belongs with the list it adds to, and the header stays
    * a title instead of a third bar of controls.
    */
-  const addButton = (
+  const addButton = can('booking') && (
     <MuiButton
       variant="contained"
       startIcon={<AddRounded />}
@@ -576,7 +578,7 @@ export default function StaffReservations() {
   return (
     // The screen is the frame: the header stays, the rows scroll inside the
     // table, and the page itself never grows a scrollbar.
-    <div dir="rtl" className="h-full min-h-0 flex flex-col">
+    <div dir="rtl">
       <PageHeader
         title="الحجوزات"
         subtitle={loading || error ? undefined : `${reservations.length} حجز — آخر ${ARCHIVE_WINDOW_DAYS} يوم والجاي`}
@@ -585,12 +587,12 @@ export default function StaffReservations() {
       {error ? (
         <ErrorState message={error} onRetry={reload} />
       ) : (
-        <div className="flex-1 min-h-0">
+        <div>
         <DataTable
-          fill
           columns={columns}
           rows={visible}
           getRowId={r => r.id}
+          resetKey={`${tab}|${branchFilter}|${search}`}
           loading={loading}
           header={tableHeader}
           rowSx={r => {
@@ -604,7 +606,7 @@ export default function StaffReservations() {
               icon={search ? '🔍' : '📅'}
               title={search ? 'مفيش حجز بالاسم أو الرقم ده' : emptyTitles[tab]}
               description={search ? `البحث في آخر ${ARCHIVE_WINDOW_DAYS} يوم والجاي — الأقدم من كده في ملف العميلة` : undefined}
-              action={!search ? addButton : undefined}
+              action={!search && addButton ? addButton : undefined}
             />
           }
         />

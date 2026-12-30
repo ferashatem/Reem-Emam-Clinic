@@ -59,7 +59,7 @@ export default function AppShell(props: Props) {
 
 function Shell({ roleLabel, links }: Props) {
   useInternalScreen()
-  const { userProfile } = useAuth()
+  const { userProfile, can } = useAuth()
   const navigate = useNavigate()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const { confirm, dialog } = useConfirm()
@@ -136,12 +136,14 @@ function Shell({ roleLabel, links }: Props) {
   /** The two things asked for from every screen. */
   const quick = (
     <div className="px-4 pt-4 space-y-2">
-      <button
-        type="button" onClick={() => { setDrawerOpen(false); openBooking() }}
-        className="w-full rounded-xl px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.primary }}
-      >
-        + حجز جديد
-      </button>
+      {can('booking') && (
+        <button
+          type="button" onClick={() => { setDrawerOpen(false); openBooking() }}
+          className="w-full rounded-xl px-4 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: C.primary }}
+        >
+          + حجز جديد
+        </button>
+      )}
       <button
         type="button" onClick={openSearch}
         className="w-full flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm text-gray-600 bg-white"

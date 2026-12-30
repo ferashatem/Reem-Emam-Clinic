@@ -12,6 +12,7 @@ import { useBasePath } from '../../hooks/useBasePath'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
 import StatusBadge from '../../components/ui/StatusBadge'
+import DataTable from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import Tabs, { type TabItem } from '../../components/ui/Tabs'
 import { BranchPill } from '../../components/ui/Pills'
@@ -34,7 +35,7 @@ import { SOURCE_LABELS } from '../../components/clinical/sources'
 import TreatmentCard from '../../components/clinical/TreatmentCard'
 import TreatmentForm from '../../components/clinical/TreatmentForm'
 import {
-  FITZPATRICK, MEDICAL_FLAGS, balanceOwed, packageDue, type TreatmentSheet,
+  FITZPATRICK, MEDICAL_FLAGS, balanceOwed, packageDue, reactionLabel, type TreatmentSheet,
 } from '../../utils/clinical'
 import {
   formatDateAr, formatDateShort, formatMoney, formatTime, toDate, toNumber, todayISO,
@@ -58,7 +59,7 @@ function FileView({ clientId }: { clientId: string }) {
   const base = useBasePath()
   const openBooking = useBookingDesk()
   const bookingsSaved = useBookingsSaved()
-  const { role, userProfile } = useAuth()
+  const { role, userProfile, can } = useAuth()
   const isPartner = role === 'admin' || role === 'super_admin'
   const { confirm, dialog } = useConfirm()
   const [tab, setTab] = useState<Tab>('overview')
@@ -185,13 +186,13 @@ function FileView({ clientId }: { clientId: string }) {
         subtitle={`\u2066${client.phone}\u2069`}
         action={
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => openBooking({ prefill: { clientId } })}>+ حجز جديد</Button>
-            <Button variant="outline" onClick={() => setOpen('edit')}>تعديل البيانات</Button>
+            {can('booking') && <Button onClick={() => openBooking({ prefill: { clientId } })}>+ حجز جديد</Button>}
+            {can('clients') && <Button variant="outline" onClick={() => setOpen('edit')}>تعديل البيانات</Button>}
           </div>
         }
       />
 
-      <SafetyAlerts medical={client.medical} onEdit={() => setOpen('medical')} className="mb-4" />
+      <SafetyAlerts medical={client.medical} onEdit={can('clinical') ? () => setOpen('medical') : undefined} className="mb-4" />
 
       <div className="mb-5"><Tabs tabs={tabs} value={tab} onChange={changeTab} /></div>
 
@@ -206,8 +207,8 @@ function FileView({ clientId }: { clientId: string }) {
                     <span className="text-gray-500">{r.service_name || 'خدمة'}</span>
                     <StatusBadge status={r.status} />
                     <span className="ms-auto flex gap-2">
-                      <Button size="sm" variant="outline" onClick={() => openBooking({ target: r })}>تعديل الميعاد</Button>
-                      <Button size="sm" variant="ghost" style={{ color: C.red }} onClick={() => { void askCancel(r) }}>إلغاء</Button>
+                      {can('booking') && <Button size="sm" variant="outline" onClick={() => openBooking({ target: r })}>تعديل الميعاد</Button>}
+                      {can('cancel') && <Button size="sm" variant="ghost" style={{ color: C.red }} onClick={() => { void askCancel(r) }}>إلغاء</Button>}
                     </span>
                   </li>
                 ))}
@@ -222,7 +223,9 @@ function FileView({ clientId }: { clientId: string }) {
                   <li key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="font-semibold">{formatDateShort(r.date)}</span>
                     <span className="text-gray-500">{r.service_name || 'خدمة'}</span>
-                    <Button size="sm" className="ms-auto" onClick={() => setCollecting(r)}>تحصيل {formatMoney(dueOf(r))}</Button>
+                    {can('collect')
+                      ? <Button size="sm" className="ms-auto" onClick={() => setCollecting(r)}>تحصيل {formatMoney(dueOf(r))}</Button>
+                      : <span className="ms-auto font-semibold" style={{ color: C.amber }}>{formatMoney(dueOf(r))}</span>}
                   </li>
                 ))}
                 {packagesOwed > 0 && (
@@ -295,17 +298,30 @@ function FileView({ clientId }: { clientId: string }) {
           )}
           {treatments.length === 0
             ? <EmptyState icon="✨" title="مفيش جلسات ليزر مسجلة" description="إعدادات الجهاز ورد فعل البشرة لكل جلسة هيظهروا هنا" />
-            : treatments.map(t => (
-              <TreatmentCard
-                key={t.id} sheet={t}
-                onEdit={() => setSheet({ record: t })}
-                onDelete={isPartner && deleting !== t.id ? () => { void removeSheet(t) } : undefined}
+            : (
+              <DataTable
+                rows={treatments} getRowId={t => t.id} openId={treatments[0].id}
+                renderDetail={t => (
+                  <TreatmentCard
+                    sheet={t}
+                    onEdit={() => setSheet({ record: t })}
+                    onDelete={isPartner && deleting !== t.id ? () => { void removeSheet(t) } : undefined}
+                  />
+                )}
+                columns={[
+                  { id: 'n', label: 'الجلسة', width: 90, render: t => <b style={{ color: C.primary }}>{t.session_number || '—'}</b> },
+                  { id: 'date', label: 'التاريخ', width: 140, render: t => <span className="whitespace-nowrap">{formatDateShort(t.date)}</span> },
+                  { id: 'areas', label: 'المناطق', render: t => t.areas.map(a => a.area).join('، ') || '—' },
+                  { id: 'device', label: 'الجهاز', width: 150, render: t => t.device_name || '—' },
+                  { id: 'shots', label: 'الضربات', width: 100, render: t => t.total_shots.toLocaleString('ar-EG-u-nu-latn') },
+                  { id: 'reaction', label: 'رد الفعل', width: 140, render: t => reactionLabel(t.reaction) },
+                ]}
               />
-            ))}
+            )}
         </div>
       )}
 
-      {tab === 'medical' && <Medical client={client} onEdit={() => setOpen('medical')} />}
+      {tab === 'medical' && <Medical client={client} onEdit={can('clinical') ? () => setOpen('medical') : undefined} />}
 
       {tab === 'packages' && <ClientPackagesPanel client={client} />}
 
@@ -314,7 +330,21 @@ function FileView({ clientId }: { clientId: string }) {
           <div className="flex justify-end"><Button size="sm" onClick={() => setOpen('consent')}>+ موافقة جديدة</Button></div>
           {consents.length === 0
             ? <EmptyState icon="✍️" title="مفيش موافقات موقعة" description="خليها توقّع على الموافقة قبل أول جلسة" />
-            : consents.map(c => <ConsentCard key={c.id} consent={c} onRevoked={isPartner ? reload : undefined} />)}
+            : (
+              <DataTable
+                rows={consents} getRowId={c => c.id}
+                renderDetail={c => <ConsentCard consent={c} onRevoked={isPartner ? reload : undefined} />}
+                columns={[
+                  { id: 'title', label: 'الموافقة', render: c => <span className="font-semibold">{c.title}</span> },
+                  { id: 'signer', label: 'وقّع', width: 180, render: c => c.signer_name },
+                  { id: 'date', label: 'التاريخ', width: 140, render: c => <span className="whitespace-nowrap">{formatDateShort(c.signed_date)}</span> },
+                  {
+                    id: 'state', label: 'الحالة', width: 110,
+                    render: c => <b style={{ color: c.revoked_at ? C.red : C.green }}>{c.revoked_at ? 'اتلغت' : 'سارية ✓'}</b>,
+                  },
+                ]}
+              />
+            )}
         </div>
       )}
 
@@ -355,67 +385,71 @@ function Visits({ reservations, reports, payments, total, orphans }: {
   }
   return (
     <div className="space-y-3">
-      {reservations.map((r, i) => (
-        <VisitCard
-          key={r.id} r={r} index={total - i} defaultOpen={i === 0}
-          reports={reports.filter(rep => rep.reservation_id === r.id)}
-          payments={payments.filter(p => p.reservation_id === r.id)}
+      {reservations.length > 0 && (
+        <DataTable
+          paginated={reservations.length > 1} rows={reservations} getRowId={r => r.id} openId={reservations[0].id}
+          rowSx={r => (isLive(r) ? undefined : { opacity: 0.6 })}
+          renderDetail={r => (
+            <VisitDetail
+              r={r} reports={reports.filter(rep => rep.reservation_id === r.id)}
+              payments={payments.filter(p => p.reservation_id === r.id)}
+            />
+          )}
+          columns={[
+            {
+              id: 'n', label: '#', width: 50,
+              render: r => <b style={{ color: C.primary }}>{total - reservations.indexOf(r)}</b>,
+            },
+            {
+              id: 'date', label: 'المعاد', width: 190,
+              render: r => <span className="whitespace-nowrap">{formatDateShort(r.date)} · {formatTime(r.time)}</span>,
+            },
+            { id: 'service', label: 'الخدمة', render: r => <span className="font-semibold">{r.service_name || 'خدمة'}</span> },
+            { id: 'branch', label: 'الفرع', width: 90, render: r => <BranchPill branch={branchOfReservation(r)} /> },
+            {
+              id: 'status', label: 'الحالة', width: 190,
+              render: r => (
+                <span className="flex flex-wrap gap-1.5">
+                  <StatusBadge status={r.status} />
+                  {isPriced(r) && !r.package_id && <StatusBadge status={r.payment_status ?? 'unpaid'} />}
+                </span>
+              ),
+            },
+            {
+              id: 'price', label: 'السعر', width: 110,
+              render: r => (
+                <span className="font-bold whitespace-nowrap" style={{ color: C.primary }}>
+                  {r.package_id ? 'باكدچ' : isPriced(r) ? formatMoney(toNumber(r.price_at_booking)) : '—'}
+                </span>
+              ),
+            },
+          ]}
         />
-      ))}
+      )}
       {loose.length > 0 && (
         <div className="pt-5 space-y-3">
           <SectionTitle>تقارير مش مربوطة بحجز ({loose.length})</SectionTitle>
-          {loose.map(rep => (
-            <Card key={rep.id} title={toDate(rep.session_date)?.toLocaleDateString('ar-EG-u-nu-latn') ?? '—'}><ReportBody report={rep} /></Card>
-          ))}
+          <DataTable
+            rows={loose} getRowId={rep => rep.id} rowsPerPageOptions={[5, 10, 25]}
+            renderDetail={rep => <ReportBody report={rep} />}
+            columns={[
+              { id: 'date', label: 'التاريخ', width: 150, render: rep => toDate(rep.session_date)?.toLocaleDateString('ar-EG-u-nu-latn') ?? '—' },
+              { id: 'diagnosis', label: 'التشخيص', render: rep => <span className="text-gray-600 line-clamp-1">{rep.diagnosis || '—'}</span> },
+            ]}
+          />
         </div>
       )}
     </div>
   )
 }
 
-function VisitCard({ r, reports, payments, index, defaultOpen }: {
-  r: Reservation; reports: SessionReport[]; payments: Payment[]; index: number; defaultOpen: boolean
-}) {
-  const [open, setOpen] = useState(defaultOpen)
+function VisitDetail({ r, reports, payments }: { r: Reservation; reports: SessionReport[]; payments: Payment[] }) {
   const total = toNumber(r.price_at_booking)
   const due = dueOf(r)
   const hasDetail = reports.length > 0 || payments.length > 0 || !!r.notes || isPriced(r) || !!r.cancel_reason
 
   return (
-    <div
-      className={`bg-white rounded-2xl border shadow-sm overflow-hidden ${isLive(r) ? '' : 'opacity-60'}`}
-      style={{ borderColor: C.primarySoft }}
-    >
-      <button
-        onClick={() => setOpen(o => !o)} aria-expanded={open}
-        className="w-full text-start p-4 flex items-start gap-3 hover:bg-[#FDF6F0]/60 transition-colors"
-      >
-        <div
-          className="w-10 h-10 rounded-xl flex items-center justify-center text-sm font-bold shrink-0"
-          style={{ backgroundColor: C.bg, color: C.primary }}
-        >
-          {index}
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 mb-1">
-            <span className="font-semibold text-sm">{r.service_name || 'خدمة'}</span>
-            <BranchPill branch={branchOfReservation(r)} />
-            <StatusBadge status={r.status} />
-            {isPriced(r) && !r.package_id && <StatusBadge status={r.payment_status ?? 'unpaid'} />}
-          </div>
-          <p className="text-xs text-gray-500">{formatDateAr(r.date)} · {formatTime(r.time)}</p>
-        </div>
-        <div className="text-end shrink-0">
-          <p className="font-bold text-sm" style={{ color: C.primary }}>
-            {r.package_id ? 'باكدچ' : isPriced(r) ? formatMoney(total) : '—'}
-          </p>
-          <p className="text-xs text-gray-400">{open ? '▲' : '▼'}</p>
-        </div>
-      </button>
-
-      {open && (
-        <div className="px-4 pb-4 pt-3 border-t space-y-4" style={{ borderColor: '#F2C4CE40' }}>
+        <div className="pt-1 space-y-4">
           {r.notes && <Block label="ملاحظات الحجز">{r.notes}</Block>}
           {r.cancel_reason && <Block label="سبب الإلغاء">{r.cancel_reason}</Block>}
           {isPriced(r) && (
@@ -448,27 +482,25 @@ function VisitCard({ r, reports, payments, index, defaultOpen }: {
           )}
           {!hasDetail && <p className="text-sm text-gray-400">مفيش تفاصيل إضافية مسجلة على الزيارة دي</p>}
         </div>
-      )}
-    </div>
   )
 }
 
 // ─── Medical ─────────────────────────────────────────────────────────────────
 
-function Medical({ client, onEdit }: { client: Client; onEdit: () => void }) {
+function Medical({ client, onEdit }: { client: Client; onEdit?: () => void }) {
   const m = client.medical
   if (!m) {
     return (
       <EmptyState
         icon="🩺" title="الملف الطبي لسه فاضي" description="اسأليها عن الحمل والأدوية والأمراض قبل أول جلسة"
-        action={<Button onClick={onEdit}>املي الملف الطبي</Button>}
+        action={onEdit && <Button onClick={onEdit}>املي الملف الطبي</Button>}
       />
     )
   }
   const skin = FITZPATRICK.find(f => f.value === m.fitzpatrick)
   const updated = toDate(m.updated_at)
   return (
-    <Card title="الملف الطبي" action={<Button size="sm" variant="outline" onClick={onEdit}>تحديث</Button>}>
+    <Card title="الملف الطبي" action={onEdit && <Button size="sm" variant="outline" onClick={onEdit}>تحديث</Button>}>
       <div className="space-y-4">
         <p className="text-xs text-gray-500">
           آخر تحديث {updated?.toLocaleDateString('ar-EG-u-nu-latn') ?? 'مش معروف'}{m.updated_by_name && ` · ${m.updated_by_name}`}
@@ -508,22 +540,39 @@ function PaymentList({ payments, reservations, packageNames }: {
       {BRANCHES.map(b => {
         const mine = payments.filter(p => asBranch(p.branch) === b)
         return mine.length > 0 && (
-          <Card key={b} title={`${branchShort(b)} — الصافي ${formatMoney(sumPayments(mine))}`}>
-            <div className="space-y-1.5">{mine.map(p => <PaymentRow key={p.id} p={p} what={what(p)} />)}</div>
-          </Card>
+          <section key={b}>
+            <SectionTitle>{branchShort(b)} — الصافي {formatMoney(sumPayments(mine))}</SectionTitle>
+            <DataTable
+              rows={mine} getRowId={p => p.id}
+              columns={[
+                { id: 'date', label: 'التاريخ', width: 140, sortValue: p => p.date, render: p => <span className="whitespace-nowrap">{formatDateShort(p.date)}</span> },
+                { id: 'what', label: 'على إيه', render: p => <span className="text-gray-600">{what(p) || '—'}</span> },
+                { id: 'method', label: 'طريقة الدفع', width: 140, render: p => <span className="whitespace-nowrap">{methodLabel(p.method)}</span> },
+                {
+                  id: 'amount', label: 'المبلغ', width: 130, sortValue: signedAmount,
+                  render: p => (
+                    <span className="font-semibold whitespace-nowrap" style={{ color: p.kind === 'refund' ? C.red : C.green }}>
+                      {formatMoney(signedAmount(p))}{p.kind === 'refund' && ' · استرداد'}
+                    </span>
+                  ),
+                },
+                { id: 'note', label: 'ملاحظة', render: p => <span className="text-xs text-gray-500 wrap-break-word">{p.note || '—'}</span> },
+              ]}
+            />
+          </section>
         )
       })}
     </div>
   )
 }
 
-function PaymentRow({ p, what }: { p: Payment; what?: string }) {
+function PaymentRow({ p }: { p: Payment }) {
   const refund = p.kind === 'refund'
   return (
     <div className="flex items-start justify-between gap-3 text-sm rounded-xl px-3 py-2" style={{ backgroundColor: C.bg }}>
       <div className="min-w-0">
         <p className="text-gray-600">{formatDateShort(p.date)} · {methodLabel(p.method)}{refund && ' · استرداد'}</p>
-        {(what || p.note) && <p className="text-xs text-gray-400 wrap-break-word">{[what, p.note].filter(Boolean).join(' — ')}</p>}
+        {p.note && <p className="text-xs text-gray-400 wrap-break-word">{p.note}</p>}
       </div>
       <span className="font-semibold shrink-0" style={{ color: refund ? C.red : C.green }}>{formatMoney(signedAmount(p))}</span>
     </div>

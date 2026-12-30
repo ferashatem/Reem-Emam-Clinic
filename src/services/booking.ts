@@ -11,7 +11,7 @@ import { closedReason } from '../utils/closedDays'
 import { formatDateShort, formatMoney, formatTime, toNumber, todayISO } from '../utils/formatters'
 import { fixedPrice, serviceLabel, sessionMinutes } from '../utils/services'
 import {
-  CLINIC_SLOTS, SLOT_MINUTES, fitsAt, fitsInSlot, freeMinutes, hoursHeld, isSlotPast, slotOf, slotUsage, takenSlots,
+  CLINIC_SLOTS, SLOT_MINUTES, fitsAt, fitsInSlot, hoursHeld, minutesOf, isSlotPast, slotOf, slotUsage, takenSlots,
 } from '../utils/slots'
 import { canMoveTo } from '../utils/status'
 import {
@@ -45,11 +45,12 @@ async function dayBookings(date: string): Promise<Reservation[]> {
 }
 
 /**
- * Runs `write` only if `minutes` more fit in the hour, with the day locked
- * against anyone else booking it meanwhile.
+ * Runs `write` only if there is a place in every hour the session needs, with
+ * the day locked against anyone else booking it meanwhile. The hours in `keeps`
+ * are hers already: correcting a note must not cost her a place in a full one.
  */
 async function claimHour(
-  want: { id: string; date: string; time: string; branch: Branch; minutes: number },
+  want: { id: string; date: string; time: string; branch: Branch; minutes: number; keeps?: string[] },
   services: Service[],
   write: (tx: Parameters<Parameters<typeof runTransaction>[1]>[0]) => Promise<DocumentData>
 ) {
@@ -64,14 +65,14 @@ async function claimHour(
     const mine = reservationsOfBranch(await dayBookings(want.date), want.branch, services)
     const slot = slotOf(want.time)
     const usage = slotUsage(mine, want.date, want.id, lengthOf)
-    if (!fitsAt(s => usage.get(s), slot, want.minutes)) {
-      const full = hoursHeld(slot, want.minutes).find(h => !fitsInSlot(usage.get(h.slot) ?? 0, h.minutes))
+    const usedIn = (s: string) => (want.keeps?.includes(s) ? 0 : usage.get(s) ?? 0)
+    if (!fitsAt(usedIn, slot, want.minutes)) {
+      const full = hoursHeld(slot, want.minutes).find(h => !fitsInSlot(usedIn(h.slot), h.minutes))
       if (!full) throw new ClinicError(`الجلسة دي ${want.minutes} دقيقة وهتعدّي ميعاد قفل العيادة — اختاري معاد بدري`)
-      const used = usage.get(full.slot) ?? 0
       const who = (takenSlots(mine, want.date, want.id, lengthOf).get(full.slot) ?? [])
         .map(r => r.client_name || 'بدون اسم')
       throw new ClinicError(
-        `الساعة ${formatTime(full.slot)} فاضل فيها ${freeMinutes(used)} دقيقة بس (${who.join('، ')}) — والجلسة دي ${want.minutes} دقيقة`
+        `الساعة ${formatTime(full.slot)} كاملة (${who.join('، ')}) — اختاري معاد تاني`
       )
     }
     try {
@@ -185,7 +186,11 @@ export async function saveBooking(input: BookingInput): Promise<string> {
     notes: (input.notes ?? '').trim().slice(0, 1000),
   }
 
-  await claimHour({ id: ref.id, date: input.date, time: input.time, branch, minutes }, services, async tx => {
+  const sameDay = existing?.date === input.date && branchOfReservation(existing, services) === branch
+  const keeps = sameDay
+    ? hoursHeld(slotOf(existing.time), minutesOf(existing, minutes)).map(h => h.slot) : []
+
+  await claimHour({ id: ref.id, date: input.date, time: input.time, branch, minutes, keeps }, services, async tx => {
     // Archived from another screen while this one was open.
     if (input.client && input.client.id !== existing?.client_id) {
       const file = (await tx.get(doc(db, 'clients', input.client.id))).data()

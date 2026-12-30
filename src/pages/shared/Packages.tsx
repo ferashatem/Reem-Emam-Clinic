@@ -36,7 +36,7 @@ import type { Branch, ClientPackage, PackageTemplate } from '../../types'
 type StateFilter = 'all' | 'owing' | PackageState
 
 export default function Packages() {
-  const { role, userProfile } = useAuth()
+  const { role, userProfile, can } = useAuth()
   const isPartner = role === 'admin' || role === 'super_admin'
   const { confirm, dialog } = useConfirm()
   const { data, loading, error, reload } = useLoader(async () => {
@@ -109,7 +109,7 @@ export default function Packages() {
       id: 'actions', label: '', align: 'left',
       render: p => (
         <div className="flex items-center gap-1 justify-end">
-          {packageDue(p) > 0 && <Button size="sm" onClick={() => setCollecting(p)}>تحصيل</Button>}
+          {packageDue(p) > 0 && can('collect') && <Button size="sm" onClick={() => setCollecting(p)}>تحصيل</Button>}
           <RowMenu actions={[
             {
               label: 'إيصال', icon: <ReceiptLongOutlined fontSize="small" />,
@@ -143,12 +143,68 @@ export default function Packages() {
     }
   }
 
+  const offerColumns: Column<PackageTemplate>[] = [
+    {
+      id: 'name', label: 'العرض', sortValue: t => t.name,
+      render: t => (
+        <>
+          <p className="font-bold wrap-anywhere">{t.name}</p>
+          {t.description && <p className="text-xs text-gray-400">{t.description}</p>}
+        </>
+      ),
+    },
+    { id: 'branch', label: 'الفرع', width: 90, render: t => <BranchPill branch={asBranch(t.branch)} /> },
+    {
+      id: 'price', label: 'السعر', width: 120, sortValue: t => t.price,
+      render: t => <span className="font-bold whitespace-nowrap" style={{ color: C.primary }}>{formatMoney(t.price)}</span>,
+    },
+    {
+      id: 'sessions', label: 'الجلسات', width: 150, sortValue: t => t.sessions,
+      render: t => <span className="text-gray-600">{t.sessions} جلسات · الجلسة بـ {formatMoney(roundMoney(t.price / t.sessions))}</span>,
+    },
+    {
+      id: 'validity', label: 'المدة', width: 100, sortValue: t => t.validity_days,
+      render: t => <span className="text-gray-600 whitespace-nowrap">{t.validity_days > 0 ? `${t.validity_days} يوم` : 'من غير مدة'}</span>,
+    },
+    {
+      id: 'services', label: 'بتغطي',
+      render: t => (
+        <span className="text-xs text-gray-600">
+          {t.service_ids
+            .map(id => serviceLabel(data?.services.find(s => s.id === id), data?.services ?? []))
+            .filter(Boolean).join('، ') || 'الخدمات اللي بتغطيها اتمسحت — عدّلي العرض'}
+        </span>
+      ),
+    },
+    {
+      id: 'actions', label: '', align: 'left', width: 210,
+      render: t => (
+        <div className="flex items-center gap-2 sm:justify-end">
+          {t.is_active
+            ? can('packages') && <Button size="sm" onClick={() => setSelling({ templateId: t.id })}>بيع</Button>
+            : <span className="text-xs text-gray-500">موقوف</span>}
+          {isPartner && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => setEditing({ template: t })}>تعديل</Button>
+              <Button
+                size="sm" variant="outline" disabled={busyId === t.id} onClick={() => removeTemplate(t)}
+                style={{ borderColor: '#FECACA', color: C.red }}
+              >
+                مسح
+              </Button>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ]
+
   return (
     <div dir="rtl">
       <PageHeader
         title="الباكدجات"
         subtitle="جلسات مدفوعة مقدم — كام جلسة فاضلة، ومين عليها فلوس، ومين مدتها قربت تخلص"
-        action={<Button onClick={() => setSelling({ templateId: null })}>+ بيع باكدچ</Button>}
+        action={can('packages') && <Button onClick={() => setSelling({ templateId: null })}>+ بيع باكدچ</Button>}
       />
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
@@ -191,7 +247,7 @@ export default function Packages() {
             </Select>
           </div>
           <DataTable
-            columns={columns} rows={rows} getRowId={p => p.id}
+            columns={columns} rows={rows} getRowId={p => p.id} resetKey={`${branch}|${stateFilter}|${search}`}
             empty={
               <EmptyState
                 icon="🎁"
@@ -210,46 +266,10 @@ export default function Packages() {
               description={isPartner ? 'ضيفي عرض عشان الاستقبال يقدر يبيعه' : 'الشريكة لسه مضافتش عروض'}
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {offers.map(t => (
-                <div
-                  key={t.id} className="bg-white rounded-2xl border shadow-sm p-5 flex flex-col gap-3"
-                  style={{ borderColor: C.primarySoft, opacity: t.is_active ? 1 : 0.65 }}
-                >
-                  <div className="flex items-start gap-2">
-                    <p className="font-bold flex-1 min-w-0 wrap-anywhere">{t.name}</p>
-                    <BranchPill branch={asBranch(t.branch)} />
-                  </div>
-                  <p className="text-2xl font-bold" style={{ color: C.primary }}>{formatMoney(t.price)}</p>
-                  <p className="text-xs text-gray-500">
-                    {t.sessions} جلسات · الجلسة بـ {formatMoney(roundMoney(t.price / t.sessions))}
-                    {' · '}{t.validity_days > 0 ? `صالحة ${t.validity_days} يوم` : 'من غير مدة'}
-                  </p>
-                  <p className="text-xs text-gray-600">
-                    {t.service_ids
-                      .map(id => serviceLabel(data.services.find(s => s.id === id), data.services))
-                      .filter(Boolean).join('، ') || 'الخدمات اللي بتغطيها اتمسحت — عدّلي العرض'}
-                  </p>
-                  {t.description && <p className="text-xs text-gray-400">{t.description}</p>}
-                  <div className="flex gap-2 mt-auto pt-1">
-                    {t.is_active
-                      ? <Button size="sm" className="flex-1" onClick={() => setSelling({ templateId: t.id })}>بيع</Button>
-                      : <span className="flex-1 text-xs text-gray-500 self-center">موقوف — مبيتباعش</span>}
-                    {isPartner && (
-                      <>
-                        <Button size="sm" variant="outline" onClick={() => setEditing({ template: t })}>تعديل</Button>
-                        <Button
-                          size="sm" variant="outline" disabled={busyId === t.id} onClick={() => removeTemplate(t)}
-                          style={{ borderColor: '#FECACA', color: C.red }}
-                        >
-                          مسح
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <DataTable
+              columns={offerColumns} rows={offers} getRowId={t => t.id} minWidth={860} resetKey={branch}
+              rowSx={t => (t.is_active ? undefined : { opacity: 0.65 })}
+            />
           )}
         </div>
       )}

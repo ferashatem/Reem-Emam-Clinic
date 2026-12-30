@@ -164,16 +164,26 @@ describe('the public form', () => {
     await assertFails(send({ time: '03:00' }, { '03:00': 30 }))
     await assertFails(send({ client_name: 'x'.repeat(200) }))
   })
-  it('a long session must claim each of its hours, all of them free', async () => {
-    const both = { '10:00': 60, '11:00': 60 }
-    await assertFails(send({ duration_minutes: 90 }, { '10:00': 60 }))
-    await assertFails(send({ duration_minutes: 90 }, { '10:00': 60, '11:00': 30 }))
+  it('an hour takes two, whatever a visitor writes', async () => {
+    await assertFails(send({ duration_minutes: 60 }, { '10:00': 10 }))
+    await assertSucceeds(send({ duration_minutes: 60 }, { '10:00': 30 }, 'a'))
+    // Claiming nothing on top of whoever is there is no claim.
+    await assertFails(send({}, { '10:00': 30 }, 'b'))
+    await assertSucceeds(send({}, { '10:00': 60 }, 'b'))
+    await assertFails(send({}, { '10:00': 60 }, 'c'))
+    await assertFails(send({}, { '10:00': 90 }, 'c'))
+  })
+  it('a long session must claim a place in each of its hours', async () => {
+    const both = { '10:00': 30, '11:00': 30 }
+    await assertFails(send({ duration_minutes: 90 }, { '10:00': 30 }))
+    await assertFails(send({ duration_minutes: 90 }, { '10:00': 30, '11:00': 10 }))
     await assertFails(send({ duration_minutes: 150 }, both))
-    await assertFails(send({ duration_minutes: 240 }, { ...both, '12:00': 60 }))
-    await assertFails(send({ duration_minutes: 90, time: '20:00' }, { '20:00': 60 }))
+    await assertFails(send({ duration_minutes: 240 }, { ...both, '12:00': 30 }))
+    await assertFails(send({ duration_minutes: 90, time: '20:00' }, { '20:00': 30 }))
     await assertSucceeds(send({ duration_minutes: 90 }, both))
-    await assertFails(send({ duration_minutes: 90, time: '09:00' }, { '09:00': 60, ...both }, 'y'))
-    await assertSucceeds(send({ duration_minutes: 150, time: '12:00' }, { ...both, '12:00': 60, '13:00': 60, '14:00': 60 }, 'z'))
+    await assertFails(send({ duration_minutes: 90, time: '09:00' }, { '09:00': 30, ...both }, 'y'))
+    await assertSucceeds(send({ duration_minutes: 90, time: '09:00' }, { '09:00': 30, '10:00': 60, '11:00': 30 }, 'y'))
+    await assertSucceeds(send({ duration_minutes: 150, time: '12:00' }, { '09:00': 30, '10:00': 60, '11:00': 30, '12:00': 30, '13:00': 30, '14:00': 30 }, 'z'))
   })
 })
 

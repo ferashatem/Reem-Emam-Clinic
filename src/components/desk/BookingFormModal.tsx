@@ -20,8 +20,8 @@ import { formatDateShort, formatMoney, formatTime, todayISO } from '../../utils/
 import { addDaysISO } from '../../utils/deskQueues'
 import { priceOf } from '../../utils/pricing'
 import { groupServices, optionsOf, pricedService, sessionMinutes } from '../../utils/services'
-import { CLINIC_SLOTS, fitsAt, isSlotPast, slotOf, slotUsage } from '../../utils/slots'
-import { BRANCH_INFO, branchOf, reservationsOfBranch } from '../../utils/branches'
+import { CLINIC_SLOTS, fitsAt, freePlaces, hoursHeld, isSlotPast, minutesOf, slotOf, slotUsage, takenSlots } from '../../utils/slots'
+import { BRANCH_INFO, branchOf, branchOfReservation, reservationsOfBranch } from '../../utils/branches'
 import { isISODate, normalizeDigits, normalizePhone, validateEgyptianPhone } from '../../utils/validators'
 import { C } from '../../theme'
 import type { Branch, Client, Reservation, Service } from '../../types'
@@ -165,17 +165,37 @@ export default function BookingFormModal({
     )
   }, [reservations, formBranch, services, values.date, target])
 
+  /**
+   * Who is already in each hour. An hour with room left can still be booked, but
+   * never looks empty. Until a service says which room, both rooms are shown.
+   */
+  const inHour = useMemo(() => {
+    const byId = new Map(services.map(s => [s.id, s]))
+    return takenSlots(
+      formBranch ? reservationsOfBranch(reservations, formBranch, services) : reservations,
+      values.date, target?.id, r => sessionMinutes(byId.get(r.service_id), services)
+    )
+  }, [reservations, formBranch, services, values.date, target])
+  const sharing = values.time ? inHour.get(slotOf(values.time)) ?? [] : []
+
   // An old booking can sit on an off-grid time — it stays selectable, so
   // editing it doesn't silently move it.
   const times = target?.time && !CLINIC_SLOTS.includes(target.time)
     ? [...CLINIC_SLOTS, target.time].sort()
     : CLINIC_SLOTS
+  /** The hours this booking already sits in stay hers, however full they are. */
+  const keeps = target && target.date === values.date && branchOfReservation(target, services) === formBranch
+    ? hoursHeld(slotOf(target.time), minutesOf(target, minutes)).map(h => h.slot) : []
   const slots = times.map(slot => ({
     slot,
-    full: !fitsAt(s => usage.get(s), slotOf(slot), minutes),
+    full: !fitsAt(s => (keeps.includes(s) ? 0 : usage.get(s)), slotOf(slot), minutes),
     started: isSlotPast(values.date, slot),
+    booked: inHour.get(slotOf(slot))?.length ?? 0,
+    packed: freePlaces(usage.get(slotOf(slot)) ?? 0) === 0,
   }))
-  const freeCount = slots.filter(s => !s.full && !s.started).length
+  const open = slots.filter(s => !s.full && !s.started)
+  const emptyCount = open.filter(s => s.booked === 0).length
+  const sharedCount = open.length - emptyCount
 
   const warnings = bookingWarnings({
     values, target, reservations, settings: settings.data,
@@ -454,12 +474,12 @@ export default function BookingFormModal({
                 ? 'اختاري التاريخ الأول'
                 : day.loading ? 'بنشوف المواعيد الفاضية...'
                 : day.error ? 'معرفناش نجيب مواعيد اليوم — الحجز هيتراجع وقت الحفظ'
-                : freeCount > 0
-                  ? `${freeCount} معاد فاضي — العيادة من ٩ ص لـ ٩ م`
+                : open.length > 0
+                  ? `${emptyCount} ساعة فاضية${sharedCount > 0 ? ` و${sharedCount} فيها حجز ولسه فيها مكان` : ''} — العيادة من ٩ ص لـ ٩ م`
                   : 'مفيش معاد فاضي لسه مجاش في اليوم ده'}
             >
               <div role="group" aria-label="الوقت" className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                {slots.map(({ slot, full, started }) => {
+                {slots.map(({ slot, full, started, booked, packed }) => {
                   const on = values.time === slot
                   return (
                     <button
@@ -471,14 +491,30 @@ export default function BookingFormModal({
                         ? { backgroundColor: full ? C.red : C.primary, borderColor: full ? C.red : C.primary, color: '#fff' }
                         : full
                           ? { backgroundColor: '#F3F4F6', borderColor: '#E5E7EB', color: '#6B7280' }
+                          : booked > 0
+                            ? { backgroundColor: '#FFFBEB', borderColor: '#FCD34D', color: '#92400E' }
                           : { borderColor: errors.time ? '#ef4444' : C.primarySoft, color: started ? '#6B7280' : C.text }}
                     >
                       {formatTime(slot)}
-                      {(full || started) && <span className="block text-[11px] font-normal">{full ? 'مليانة' : 'بدأت'}</span>}
+                      {(full || booked > 0 || started) && (
+                        <span className="block text-[11px] font-normal">
+                          {full ? packed ? 'كاملة' : 'مش مكفية'
+                            : booked > 0 ? formBranch && !packed ? 'فيها حجز · فاضل مكان' : 'فيها حجز'
+                            : 'بدأت'}
+                        </span>
+                      )}
                     </button>
                   )
                 })}
               </div>
+              {sharing.length > 0 && (
+                <div className="mt-2">
+                  <Note tone="warn">
+                    ⚠️ الساعة دي فيها:{' '}
+                    {sharing.map(r => `${r.client_name || 'بدون اسم'} (${r.service_name || 'خدمة'})`).join('، ')}
+                  </Note>
+                </div>
+              )}
             </Field>
           </div>
 

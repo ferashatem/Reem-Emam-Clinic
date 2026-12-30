@@ -18,7 +18,7 @@ import { ErrorState, LoadingBlock } from '../../components/ui/Feedback'
 import { Button } from '../../components/ui/Form'
 import { useConfirm } from '../../components/ui/ConfirmDialog'
 import FollowUpFormModal from '../../components/desk/FollowUpFormModal'
-import MessageRow from '../../components/desk/MessageRow'
+import MessageTable, { type Message } from '../../components/desk/MessageTable'
 import ReasonDialog from '../../components/desk/ReasonDialog'
 import { useBookingDesk } from '../../components/desk/bookingDesk'
 import {
@@ -65,7 +65,7 @@ function useFollowUps(since: string) {
 }
 
 export default function FollowUps() {
-  const { userProfile } = useAuth()
+  const { userProfile, can } = useAuth()
   const openBooking = useBookingDesk()
   const { confirm, dialog } = useConfirm()
   const today = todayISO()
@@ -128,48 +128,43 @@ export default function FollowUps() {
   const visitLine = (r: DeskReservation) =>
     `${formatDateShort(r.date)} ${formatTime(r.time)} · ${r.service_name || 'خدمة'}`
 
-  const reminderRow = (r: DeskReservation) => (
-    <MessageRow
-      key={r.id}
-      title={r.client_name || 'بدون اسم'}
-      phone={r.client_phone}
-      badge={<><StatusBadge status={r.status} /><BranchPill branch={branchOfReservation(r)} /></>}
-      lines={[
-        `${formatTime(r.time)} · ${r.service_name || 'خدمة'}`,
-        r.status === 'pending' && 'لسه طلب من الموقع — أكديه الأول',
-      ]}
-      // A reminder for a request nobody accepted would promise her a slot
-      message={r.status === 'confirmed'
-        ? buildReminderMessage({ clientName: r.client_name ?? '', date: r.date, time: r.time, serviceName: r.service_name, clinic })
-        : null}
-      opened={wasReminded(r)}
-      busy={!!busyId}
-      onOpened={() => opened(r.id, () => markReminded(r.id, wasReminded(r)))}
-    >
-      {r.status === 'pending' && (
-        <Button
-          size="sm" variant="success" disabled={!!busyId}
-          onClick={() => run(r.id, () => confirmReservation(r, userProfile), 'تم تأكيد الحجز ✅')}
-        >
-          أكدي الحجز
-        </Button>
-      )}
-    </MessageRow>
-  )
+  const reminderRow = (r: DeskReservation): Message => ({
+    id: r.id,
+    title: r.client_name || 'بدون اسم',
+    phone: r.client_phone,
+    badge: <><StatusBadge status={r.status} /><BranchPill branch={branchOfReservation(r)} /></>,
+    lines: [
+      `${formatTime(r.time)} · ${r.service_name || 'خدمة'}`,
+      r.status === 'pending' && 'لسه طلب من الموقع — أكديه الأول',
+    ],
+    // A reminder for a request nobody accepted would promise her a slot
+    message: r.status === 'confirmed'
+      ? buildReminderMessage({ clientName: r.client_name ?? '', date: r.date, time: r.time, serviceName: r.service_name, clinic })
+      : null,
+    opened: wasReminded(r),
+    onOpened: () => opened(r.id, () => markReminded(r.id, wasReminded(r))),
+    actions: r.status === 'pending' && can('confirm') && (
+      <Button
+        size="sm" variant="success" disabled={!!busyId}
+        onClick={() => run(r.id, () => confirmReservation(r, userProfile), 'تم تأكيد الحجز ✅')}
+      >
+        أكدي الحجز
+      </Button>
+    ),
+  })
 
-  const followUpRow = (f: FollowUp) => {
+  const followUpRow = (f: FollowUp): Message => {
     const booked = next.get(f.client_id)
     const late = f.due_date < today
-    return (
-      <MessageRow
-        key={f.id}
-        title={f.client_name || 'بدون اسم'}
-        phone={f.client_phone}
-        late={late}
-        badge={late
-          ? <Tag bg="#FFEDD5" color="#9A3412">متأخرة</Tag>
-          : f.due_date === today ? <Tag bg="#FEF3C7" color="#92400E">النهاردة</Tag> : undefined}
-        lines={[
+    return {
+      id: f.id,
+      title: f.client_name || 'بدون اسم',
+      phone: f.client_phone,
+      late,
+      badge: late
+        ? <Tag bg="#FFEDD5" color="#9A3412">متأخرة</Tag>
+        : f.due_date === today ? <Tag bg="#FEF3C7" color="#92400E">النهاردة</Tag> : undefined,
+      lines: [
           `${formatDateAr(f.due_date)} — ${f.reason}`,
           f.note && `ملاحظة: ${f.note}`,
           booked && (
@@ -177,19 +172,18 @@ export default function FollowUps() {
               ✓ عندها حجز {formatDateShort(booked.date)} {formatTime(booked.time)}
             </span>
           ),
-        ]}
-        message={f.source === 'no_show'
-          ? buildNoShowMessage({ clientName: f.client_name, clinic })
-          : buildRecallMessage({ clientName: f.client_name, clinic })}
-        opened={!!f.contacted_at}
-        busy={!!busyId}
-        onOpened={() => opened(f.id, () => markFollowUpContacted(f.id, !!f.contacted_at))}
-      >
-        <Button size="sm" variant="outline" onClick={() => openBooking({ prefill: { clientId: f.client_id } })}>احجزي</Button>
+        ],
+      message: f.source === 'no_show'
+        ? buildNoShowMessage({ clientName: f.client_name, clinic })
+        : buildRecallMessage({ clientName: f.client_name, clinic }),
+      opened: !!f.contacted_at,
+      onOpened: () => opened(f.id, () => markFollowUpContacted(f.id, !!f.contacted_at)),
+      actions: <>
+        {can('booking') && <Button size="sm" variant="outline" onClick={() => openBooking({ prefill: { clientId: f.client_id } })}>احجزي</Button>}
         <Button size="sm" variant="outline" disabled={!!busyId} onClick={() => finish(f)}>تم</Button>
         <Button size="sm" variant="ghost" disabled={!!busyId} onClick={() => setDismissing(f)}>تجاهل</Button>
-      </MessageRow>
-    )
+      </>,
+    }
   }
 
   function body(): ReactNode {
@@ -202,9 +196,11 @@ export default function FollowUps() {
       if (tomorrow.length === 0) return <EmptyState icon="🗓️" title="مفيش حجوزات بكرة" />
       return (
         <Sections
+          key={tab}
           waiting={tomorrow.filter(r => !wasReminded(r)).map(reminderRow)}
           done={tomorrow.filter(wasReminded).map(reminderRow)}
           allDone="كل حجوزات بكرة فتحتي رسايلها"
+          busy={!!busyId}
         />
       )
     }
@@ -216,11 +212,13 @@ export default function FollowUps() {
       return (
         <>
           <Sections
+            key={tab}
             waiting={due.filter(f => !f.contacted_at).map(followUpRow)}
             done={due.filter(f => f.contacted_at).map(followUpRow)}
             allDone="مفيش متابعات مستحقة لسه متبعتلهاش"
+            busy={!!busyId}
           />
-          {later.length > 0 && <Fold title={`بعد أكتر من أسبوع (${later.length})`}>{later.map(followUpRow)}</Fold>}
+          {later.length > 0 && <Fold title={`بعد أكتر من أسبوع (${later.length})`}><MessageTable rows={later.map(followUpRow)} busy={!!busyId} /></Fold>}
         </>
       )
     }
@@ -230,58 +228,56 @@ export default function FollowUps() {
         return <EmptyState icon="👏" title="مفيش حد محضرش من غير متابعة" description={`آخر ${MISSED_DAYS} يوم`} />
       }
       return (
-        <List>
-          {missed.map(r => (
-            <MessageRow
-              key={r.id}
-              title={r.client_name || 'بدون اسم'}
-              phone={r.client_phone}
-              badge={<BranchPill branch={branchOfReservation(r)} />}
-              lines={[`محضرتش: ${visitLine(r)}`]}
-              // The message is sent from the follow-up, where it's kept track of
-              message={null}
-              opened={false}
-              busy={!!busyId}
-              onOpened={() => {}}
-            >
+        <MessageTable
+          busy={!!busyId}
+          rows={missed.map(r => ({
+            id: r.id,
+            title: r.client_name || 'بدون اسم',
+            phone: r.client_phone,
+            badge: <BranchPill branch={branchOfReservation(r)} />,
+            lines: [`محضرتش: ${visitLine(r)}`],
+            // The message is sent from the follow-up, where it's kept track of
+            message: null,
+            opened: false,
+            onOpened: () => {},
+            actions: <>
               <Button
                 size="sm" disabled={!!busyId}
                 onClick={() => run(r.id, () => createNoShowFollowUp({ reservationId: r.id, actor: userProfile }), 'المتابعة اتفتحت — هتلاقيها في «متابعة مستحقة»')}
               >
                 افتحي متابعة
               </Button>
-              <Button
-                size="sm" variant="outline"
-                onClick={() => openBooking({ prefill: { clientId: r.client_id, serviceId: r.service_id }, branch: branchOfReservation(r) })}
-              >
-                احجزي
-              </Button>
-            </MessageRow>
-          ))}
-        </List>
+              {can('booking') && (
+                <Button
+                  size="sm" variant="outline"
+                  onClick={() => openBooking({ prefill: { clientId: r.client_id, serviceId: r.service_id }, branch: branchOfReservation(r) })}
+                >
+                  احجزي
+                </Button>
+              )}
+            </>,
+          }))}
+        />
       )
     }
 
     if (reviews.length === 0) {
       return <EmptyState icon="⭐" title="مفيش جلسات خلصت قريب" description={`آخر ${REVIEW_DAYS} أيام`} />
     }
-    const reviewRow = (r: DeskReservation) => {
+    const reviewRow = (r: DeskReservation): Message => {
       const care = branchOfReservation(r) === 'laser'
         ? buildWhatsAppLink(r.client_phone, buildAfterCareMessage({ clientName: r.client_name ?? '', clinic }))
         : ''
-      return (
-        <MessageRow
-          key={r.id}
-          title={r.client_name || 'بدون اسم'}
-          phone={r.client_phone}
-          badge={<BranchPill branch={branchOfReservation(r)} />}
-          lines={[visitLine(r)]}
-          message={buildReviewMessage({ clientName: r.client_name, clinic })}
-          opened={!!r.review_asked_at}
-          busy={!!busyId}
-          onOpened={() => opened(r.id, () => markReviewAsked(r.id, !!r.review_asked_at))}
-        >
-          {care && (
+      return {
+        id: r.id,
+        title: r.client_name || 'بدون اسم',
+        phone: r.client_phone,
+        badge: <BranchPill branch={branchOfReservation(r)} />,
+        lines: [visitLine(r)],
+        message: buildReviewMessage({ clientName: r.client_name, clinic }),
+        opened: !!r.review_asked_at,
+        onOpened: () => opened(r.id, () => markReviewAsked(r.id, !!r.review_asked_at)),
+        actions: care && (
             <a
               href={care} target="_blank" rel="noopener noreferrer"
               className="px-3 py-2 rounded-xl text-xs font-medium border bg-white"
@@ -289,15 +285,16 @@ export default function FollowUps() {
             >
               تعليمات العناية
             </a>
-          )}
-        </MessageRow>
-      )
+          ),
+      }
     }
     return (
       <Sections
+        key={tab}
         waiting={reviews.filter(r => !r.review_asked_at).map(reviewRow)}
         done={reviews.filter(r => r.review_asked_at).map(reviewRow)}
         allDone="كل اللي خلصوا الأسبوع ده طلبتي تقييمهم"
+        busy={!!busyId}
       />
     )
   }
@@ -342,17 +339,13 @@ export default function FollowUps() {
   )
 }
 
-function List({ children }: { children: ReactNode }) {
-  return <ul className="space-y-3">{children}</ul>
-}
-
-function Sections({ waiting, done, allDone }: { waiting: ReactNode[]; done: ReactNode[]; allDone: string }) {
+function Sections({ waiting, done, allDone, busy }: { waiting: Message[]; done: Message[]; allDone: string; busy: boolean }) {
   return (
     <>
       {waiting.length > 0
-        ? <List>{waiting}</List>
+        ? <MessageTable rows={waiting} busy={busy} />
         : <p className="text-sm text-center py-8" style={{ color: C.green }}>✓ {allDone}</p>}
-      {done.length > 0 && <Fold title={`اتبعتلها — رسايل فتحتيها (${done.length})`}>{done}</Fold>}
+      {done.length > 0 && <Fold title={`اتبعتلها — رسايل فتحتيها (${done.length})`}><MessageTable rows={done} busy={busy} /></Fold>}
     </>
   )
 }
@@ -361,7 +354,7 @@ function Fold({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="mt-5">
       <summary className="cursor-pointer text-sm font-semibold mb-3" style={{ color: C.primary }}>{title}</summary>
-      <List>{children}</List>
+      {children}
     </details>
   )
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Paper from '@mui/material/Paper'
 import Table from '@mui/material/Table'
@@ -11,6 +11,8 @@ import TableSortLabel from '@mui/material/TableSortLabel'
 import TablePagination from '@mui/material/TablePagination'
 import Skeleton from '@mui/material/Skeleton'
 import { C } from '../../theme'
+import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded'
+import IconButton from '@mui/material/IconButton'
 
 /** One column of the table. `render` draws the cell; `sortValue` orders it. */
 export interface Column<T> {
@@ -36,19 +38,26 @@ interface Props<T> {
   /** Column to sort by on first render. */
   defaultSort?: { id: string; dir: 'asc' | 'desc' }
   onRowClick?: (row: T) => void
-  /** Off for short, self-contained lists that never grow. */
-  paginated?: boolean
+  /** `auto` keeps the footer away until there is a second page — for small tables inside a card. */
+  paginated?: boolean | 'auto'
   rowsPerPageOptions?: number[]
   /** Tints a whole row — a booking that still owes money, say. */
   rowSx?: (row: T) => object | undefined
-  /** Caps the body height so the header stays put while the rows scroll. */
-  maxHeight?: number | string
+  /** Goes back to the first page whenever it changes: the search and filters in use. */
+  resetKey?: string
+  /** Opens the page holding this row, and again whenever it names another. */
+  focusId?: string | null
+  /** What a row opens to underneath itself. */
+  renderDetail?: (row: T) => ReactNode
+  /** The row that starts out open. */
+  openId?: string
   /**
-   * Stretches the table to whatever height its parent gives it, so the rows —
-   * and nothing else — do the scrolling. The page around it then never grows a
-   * scrollbar of its own.
+   * Narrowest the columns can stand side by side. A phone is narrower, so there
+   * each row becomes a card; 0 is for a table slim enough to stay one anywhere.
    */
-  fill?: boolean
+  minWidth?: number
+  /** No frame of its own — it already sits in one. */
+  flush?: boolean
   /**
    * Filters and tabs, drawn inside the table's own frame. Keeping them here
    * rather than loose above the table is what stops a page turning into three
@@ -69,10 +78,25 @@ const hideAt = {
   lg: { display: { xs: 'none', lg: 'table-cell' } },
 } as const
 
+/** Rows as cards, below the `sm` breakpoint. */
+const stacked = {
+  '@media (max-width: 599.95px)': {
+    minWidth: 0,
+    '& thead': { display: 'none' },
+    '&, & tbody': { display: 'block', width: '100%' },
+    '& tr': { display: 'flex', flexWrap: 'wrap', alignItems: 'center', py: 1, borderBottom: `1px solid ${C.primarySoft}` },
+    '& tr[data-open]': { borderBottom: 0 },
+    '& tbody tr:last-of-type': { borderBottom: 0 },
+    '& td': { border: 0, py: 0.5, maxWidth: '100%' },
+    '& td[colspan]': { width: '100%' },
+    '& td:empty': { display: 'none' },
+  },
+}
+
 /**
  * The one table every list in the dashboard is built from.
  *
- * Sorting, pagination, a header that stays put, and a single place to fix
+ * Sorting, pages instead of a long scroll, and a single place to fix
  * whatever turns out to be wrong with all of them. Columns can drop out on a
  * phone rather than forcing a sideways scroll through eight of them.
  */
@@ -87,13 +111,20 @@ export default function DataTable<T>({
   paginated = true,
   rowsPerPageOptions = [10, 25, 50],
   rowSx,
-  maxHeight = '65vh',
+  resetKey,
+  focusId,
+  renderDetail,
+  openId,
+  minWidth = 560,
+  flush = false,
   header,
-  fill = false,
 }: Props<T>) {
   const [sort, setSort] = useState(defaultSort ?? null)
   const [page, setPage] = useState(0)
   const [perPage, setPerPage] = useState(rowsPerPageOptions[0])
+  const [opened, setOpened] = useState<string | null>(openId ?? null)
+  const [shownKey, setShownKey] = useState(resetKey)
+  const [focused, setFocused] = useState<string | null>(null)
 
   const sorted = useMemo(() => {
     const col = sort && columns.find(c => c.id === sort.id)
@@ -107,6 +138,18 @@ export default function DataTable<T>({
       return String(x).localeCompare(String(y), 'ar') * dir
     })
   }, [rows, sort, columns])
+
+  if (resetKey !== shownKey) {
+    setShownKey(resetKey)
+    setPage(0)
+  }
+  if (focusId && focusId !== focused) {
+    const at = sorted.findIndex(r => getRowId(r) === focusId)
+    if (at >= 0) {
+      setFocused(focusId)
+      setPage(Math.floor(at / perPage))
+    }
+  }
 
   // A filter can empty the page you were on, so the view falls back to the last
   // page that still has rows rather than showing a blank table.
@@ -123,6 +166,24 @@ export default function DataTable<T>({
     setPage(0)
   }
 
+  const clickable = !!onRowClick || !!renderDetail
+  const span = columns.length + (renderDetail ? 1 : 0)
+  const footer = !loading && sorted.length > 0 &&
+    (paginated === 'auto' ? sorted.length > rowsPerPageOptions[0] : paginated)
+
+  function activate(row: T) {
+    if (onRowClick) onRowClick(row)
+    else setOpened(o => (o === getRowId(row) ? null : getRowId(row)))
+  }
+  /** A button or a link in the row — or a menu it opened — does its own job only. */
+  function clicked(e: MouseEvent, row: T) {
+    const el = e.target as Element
+    if (e.currentTarget.contains(el) && !el.closest('a, button')) activate(row)
+  }
+  function pressed(e: KeyboardEvent, row: T) {
+    if (e.key === 'Enter' && e.target === e.currentTarget) activate(row)
+  }
+
   return (
     <Paper
       variant="outlined"
@@ -131,13 +192,13 @@ export default function DataTable<T>({
         overflow: 'hidden',
         borderColor: C.primarySoft,
         bgcolor: '#fff',
-        ...(fill ? { height: '100%', display: 'flex', flexDirection: 'column' } : null),
+        ...(flush ? { border: 0, borderRadius: 0 } : null),
       }}
     >
       {header}
 
-      <TableContainer sx={fill ? { flex: 1, minHeight: 0 } : { maxHeight }}>
-        <Table stickyHeader size="small" sx={{ minWidth: 560 }}>
+      <TableContainer>
+        <Table size="small" sx={{ minWidth, ...(minWidth > 0 ? stacked : null) }}>
           <TableHead>
             <TableRow>
               {columns.map(col => (
@@ -158,6 +219,7 @@ export default function DataTable<T>({
                   ) : col.label}
                 </TableCell>
               ))}
+              {renderDetail && <TableCell sx={{ width: 48 }} aria-label="التفاصيل" />}
             </TableRow>
           </TableHead>
 
@@ -178,7 +240,7 @@ export default function DataTable<T>({
               ))
             ) : visible.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={columns.length} sx={{ border: 0, p: 0 }}>
+                <TableCell colSpan={span} sx={{ border: 0, p: 0 }}>
                   {empty ?? (
                     <Box sx={{ py: 7, textAlign: 'center', color: 'text.secondary' }}>
                       مفيش نتايج
@@ -187,13 +249,17 @@ export default function DataTable<T>({
                 </TableCell>
               </TableRow>
             ) : (
-              visible.map(row => (
+              visible.map(row => { const id = getRowId(row); const open = opened === id; return (
+                <Fragment key={id}>
                 <TableRow
-                  key={getRowId(row)}
                   hover
-                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  data-open={renderDetail && open ? '' : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  onClick={clickable ? e => clicked(e, row) : undefined}
+                  onKeyDown={clickable ? e => pressed(e, row) : undefined}
                   sx={{
-                    cursor: onRowClick ? 'pointer' : 'default',
+                    cursor: clickable ? 'pointer' : 'default',
+                    ...(renderDetail && open ? { '& > td': { borderBottom: 0 } } : null),
                     ...rowSx?.(row),
                   }}
                 >
@@ -206,14 +272,30 @@ export default function DataTable<T>({
                       {col.render(row)}
                     </TableCell>
                   ))}
+                  {renderDetail && (
+                    <TableCell sx={{ py: 0.5 }}>
+                      <IconButton
+                        size="small" aria-expanded={open} aria-label={open ? 'إخفاء التفاصيل' : 'عرض التفاصيل'}
+                        onClick={() => setOpened(open ? null : id)}
+                      >
+                        <ExpandMoreRounded sx={{ transform: open ? 'rotate(180deg)' : 'none' }} />
+                      </IconButton>
+                    </TableCell>
+                  )}
                 </TableRow>
-              ))
+                {renderDetail && open && (
+                  <TableRow>
+                    <TableCell colSpan={span} style={{ textAlign: 'right' }} sx={{ pt: 0, pb: 2 }}>{renderDetail(row)}</TableCell>
+                  </TableRow>
+                )}
+                </Fragment>
+              ) })
             )}
           </TableBody>
         </Table>
       </TableContainer>
 
-      {paginated && !loading && sorted.length > rowsPerPageOptions[0] && (
+      {footer && (
         <TablePagination
           component="div"
           count={sorted.length}
@@ -222,8 +304,11 @@ export default function DataTable<T>({
           rowsPerPage={perPage}
           onRowsPerPageChange={e => { setPerPage(Number(e.target.value)); setPage(0) }}
           rowsPerPageOptions={rowsPerPageOptions}
+          showFirstButton={pageCount > 2}
+          showLastButton={pageCount > 2}
+          getItemAriaLabel={type => ({ first: 'أول صفحة', last: 'آخر صفحة', next: 'الصفحة اللي بعدها', previous: 'الصفحة اللي قبلها' })[type]}
           labelRowsPerPage="عدد الصفوف"
-          labelDisplayedRows={({ from, to, count }) => `${from}–${to} من ${count}`}
+          labelDisplayedRows={({ from, to, count }) => `\u2066${from}–${to}\u2069 من ${count}${pageCount > 1 ? ` · صفحة ${safePage + 1} من ${pageCount}` : ''}`}
           sx={{ borderTop: `1px solid ${C.primarySoft}` }}
         />
       )}

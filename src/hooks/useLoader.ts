@@ -66,7 +66,7 @@ export function messageFor(err: unknown): string {
   // Refusals written for the user are already in her words.
   if (err instanceof ClinicError) return err.message
   const code = (err as { code?: string } | null)?.code ?? ''
-  if (code.includes('permission-denied')) return 'مالكيش صلاحية للوصول لهذه البيانات'
+  if (code.includes('permission-denied')) return 'الخطوة دي مش من صلاحياتك — كلمي المدير العام لو محتاجاها'
   if (code.includes('unavailable') || code.includes('network')) return 'مفيش اتصال بالإنترنت — حاولي تاني'
   if (code.includes('not-found')) return 'البيانات المطلوبة مش موجودة'
   if (code.includes('already-exists')) return 'البيانات دي مسجلة قبل كده'

@@ -8,7 +8,7 @@ import type { Branch, Reservation, Service } from '../types'
 
 /**
  * A name-free mirror of each day's load — one doc per date *per line*:
- * `availability/2026-08-01_laser = { used: { '13:00': 45 }, taken: ['13:00'] }`.
+ * `availability/2026-08-01_laser = { used: { '13:00': 60 }, taken: ['13:00'] }`.
  *
  * The two rooms run at the same time, so each keeps its own doc: an hour full
  * in the laser centre is still open for a كشف. The key carries the line
@@ -17,7 +17,7 @@ import type { Branch, Reservation, Service } from '../types'
  *
  * The public booking form needs to know what's still open, but it can never
  * read `reservations` — patient names and phones live there. So it reads this
- * instead: how many of each hour's 60 minutes are spoken for, and nothing about
+ * instead: how much of each hour is spoken for (30 of 60 per client), and nothing about
  * who spoke for them. `taken` is the same thing said the old way — the hours
  * with no minutes left — kept so a day written before minutes existed still
  * reads correctly.

@@ -33,19 +33,22 @@ describe('sessions longer than an hour', () => {
     return (slot: string) => used.get(slot)
   }
 
-  it('hold every hour they reach into, whole', () => {
-    expect(hoursHeld('10:00', 45)).toEqual([{ slot: '10:00', minutes: 45 }])
-    expect(hoursHeld('10:00', 60)).toEqual([{ slot: '10:00', minutes: 60 }])
+  it('hold one place in every hour they reach into', () => {
+    expect(hoursHeld('10:00', 15)).toEqual([{ slot: '10:00', minutes: 30 }])
+    expect(hoursHeld('10:00', 60)).toEqual([{ slot: '10:00', minutes: 30 }])
     expect(hoursHeld('09:00', 90).map(h => h.slot)).toEqual(['09:00', '10:00'])
-    expect(hoursHeld('10:00', 180).map(h => h.minutes)).toEqual([60, 60, 60])
-    expect([...slotUsage([row('a', { duration_minutes: 90 })], TODAY)]).toEqual([['10:00', 60], ['11:00', 60]])
+    expect(hoursHeld('10:00', 180).map(h => h.minutes)).toEqual([30, 30, 30])
+    expect([...slotUsage([row('a', { duration_minutes: 90 })], TODAY)]).toEqual([['10:00', 30], ['11:00', 30]])
   })
 
   it('need every one of those hours free, and an end before closing', () => {
-    const busy = usage(row('a', { time: '11:00', duration_minutes: 15 }))
+    const one = row('a', { time: '11:00', duration_minutes: 60 })
+    expect(fitsAt(usage(one), '10:00', 90)).toBe(true)
+    expect(fitsAt(usage(one), '11:00', 60)).toBe(true)
+    const busy = usage(one, row('b', { time: '11:00', duration_minutes: 15 }))
     expect(fitsAt(busy, '10:00', 60)).toBe(true)
     expect(fitsAt(busy, '10:00', 90)).toBe(false)
-    expect(fitsAt(busy, '11:00', 45)).toBe(true)
+    expect(fitsAt(busy, '11:00', 15)).toBe(false)
     expect(fitsAt(busy, '12:00', 90)).toBe(true)
     expect(fitsAt(usage(), '19:00', 120)).toBe(true)
     expect(fitsAt(usage(), '20:00', 60)).toBe(true)

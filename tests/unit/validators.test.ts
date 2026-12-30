@@ -7,6 +7,8 @@ describe('phones', () => {
   it.each([
     ['01012345678'], ['+201012345678'], ['00201012345678'], ['1012345678'],
     ['٠١٠١٢٣٤٥٦٧٨'], ['010 1234-5678'],
+    // Copied out of WhatsApp or the contacts app, with invisible direction marks.
+    ['\u202A+201012345678\u202C'], ['+\u200E201012345678'], ['\u2066010 1234 5678\u2069'],
   ])('%s is the same number', raw => {
     expect(validateEgyptianPhone(raw)).toBe(true)
     expect(normalizePhone(raw)).toBe('+201012345678')

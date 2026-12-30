@@ -55,12 +55,11 @@ function priceOf(s: Service) {
     : { value: '', priced: false }
 }
 
-/** How many of these sessions fit in one hour — or how many hours one takes. */
+/** How many clients share its hour — or how many hours a long one runs into. */
 function perHour(minutes: number) {
   const hours = Math.ceil(minutes / SLOT_MINUTES)
-  if (hours > 1) return hours === 2 ? 'بتحجز ساعتين' : `بتحجز ${hours} ساعات`
-  const n = Math.floor(SLOT_MINUTES / minutes)
-  return n > 1 ? `${n} جلسات في الساعة` : 'جلسة واحدة في الساعة'
+  if (hours > 1) return hours === 2 ? 'مكان في ساعتين' : `مكان في ${hours} ساعات`
+  return 'عميلتين في الساعة'
 }
 
 export default function Services() {
@@ -198,6 +197,8 @@ export default function Services() {
             {parent && <span style={{ color: C.primarySoft }}>↳ </span>}
             {s.name}
           </p>
+          {/* Its service can be on the page before. */}
+          {parent && <p className="text-[11px] text-gray-400">تبع {parent.name}</p>}
           {!parent && <BranchPill branch={branchOf(s, services)} className="mt-1" />}
           {s.description && (
             <p className="text-xs text-gray-400 line-clamp-1">{s.description}</p>
@@ -300,7 +301,7 @@ export default function Services() {
           rows={rows}
           getRowId={r => r.service.id}
           loading={loading}
-          paginated={false}
+          rowsPerPageOptions={[15, 30, 60]}
           rowSx={r => ({
             ...(r.service.is_active ? null : { opacity: 0.6 }),
             // A type belongs to the service above it, so it sits back from it
@@ -401,7 +402,7 @@ export default function Services() {
             error={errors.duration_minutes?.message}
             hint={parent
               ? 'سيبيها فاضية عشان تاخد مدة الخدمة الرئيسية'
-              : 'الساعة فيها ٦٠ دقيقة — الجلسة اللي بنص ساعة بتسيب نص الساعة مفتوح لحد تاني، واللي أكتر من ساعة بتحجز الساعات كلها (أقصى حاجة ٣ ساعات)'}
+              : 'كل ساعة بتاخد عميلتين. الجلسة اللي أكتر من ساعة بتاخد مكان في كل ساعة بتعدّي عليها (أقصى حاجة ٣ ساعات)'}
           >
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2">

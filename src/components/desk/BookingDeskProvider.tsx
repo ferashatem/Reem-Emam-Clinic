@@ -1,4 +1,6 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react'
+import toast from 'react-hot-toast'
+import { useAuth } from '../../context/AuthContext'
 import { getServices } from '../../services/firestore'
 import { useLoader } from '../../hooks/useLoader'
 import Modal from '../ui/Modal'
@@ -14,9 +16,12 @@ const BookingFormModal = lazy(() => import('./BookingFormModal'))
  */
 export function BookingDeskProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState<{ id: number; request: BookingRequest } | null>(null)
-  const openBooking = useCallback(
-    (request: BookingRequest = {}) => setOpen(o => ({ id: (o?.id ?? 0) + 1, request })), []
-  )
+  const canBook = useAuth().can('booking')
+  const openBooking = useCallback((request: BookingRequest = {}) => {
+    // The buttons are hidden; an old link can still ask.
+    if (!canBook) return void toast.error('تسجيل الحجوزات مش من صلاحياتك — كلمي المدير العام')
+    setOpen(o => ({ id: (o?.id ?? 0) + 1, request }))
+  }, [canBook])
   const [saved, setSaved] = useState(0)
   const close = useCallback(() => setOpen(null), [])
 

@@ -51,6 +51,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'member.create': 'إضافة حساب',
   'member.update': 'تعديل حساب',
   'member.role': 'تغيير صلاحية',
+  'member.permissions': 'تعديل صلاحيات',
   'member.enable': 'تفعيل حساب',
   'member.disable': 'تعطيل حساب',
   'member.delete': 'مسح حساب',

@@ -1,5 +1,7 @@
 import AppShell from './AppShell'
 import type { NavItem } from './AppShell'
+import { useAuth } from '../../context/AuthContext'
+import { STAFF_SCREENS } from '../../utils/permissions'
 
 /**
  * The desk. Pricing a session and taking its payment are one act, so both live
@@ -17,5 +19,7 @@ const links: NavItem[] = [
 ]
 
 export default function StaffLayout() {
-  return <AppShell roleLabel="الاستقبال" links={links} />
+  const { can } = useAuth()
+  const mine = links.filter(l => STAFF_SCREENS[l.to.replace('/staff/', '')]?.some(can) ?? true)
+  return <AppShell roleLabel="الاستقبال" links={mine} />
 }

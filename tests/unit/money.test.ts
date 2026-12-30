@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { splitEvenly, stageOf, totalsByMethod } from '../../src/components/money/ledger'
 import { packageDue, packageState, unusedValue } from '../../src/components/packages/state'
 import { cashDifference, expectedCash, systemCash } from '../../src/services/cash'
-import { toCsv } from '../../src/utils/csv'
+import { buildXlsx } from '../../src/utils/xlsx'
+import type { XlsxCell } from '../../src/utils/xlsx'
 import type { Payment, Reservation } from '../../src/types'
 
 const pay = (p: Partial<Payment>): Payment => ({
@@ -45,16 +46,33 @@ describe('the drawer', () => {
   })
 })
 
-describe('csv', () => {
-  it('quotes commas, quotes and new lines', () => {
-    expect(toCsv(['أ', 'ب'], [['x,y', 'قالت "تمام"'], ['سطر\nتاني', 5]]))
-      .toBe('أ,ب\r\n"x,y","قالت ""تمام"""\r\n"سطر\nتاني",5')
+describe('excel file', () => {
+  const file = (rows: XlsxCell[][]) => new TextDecoder().decode(buildXlsx([{
+    name: 'حركة', title: 'ت', subtitle: 'ف', widths: [15, 15], freeze: true,
+    tables: [{ columns: [{ label: 'التاريخ', kind: 'date' }, { label: 'داخل', kind: 'in' }], rows }],
+  }]))
+  it('writes a real date in a column wide enough to show it', () => {
+    const xml = file([['2026-12-30', 5]])
+    expect(xml).toMatch(/<c r="A5" s="\d+"><v>46386<\/v><\/c>/)
+    expect(xml).toContain('formatCode="dd/mm/yyyy"')
+    expect(xml).toContain('width="15"')
+    expect(xml).toContain('rightToLeft="1"')
   })
-  it.each(['=1+1', '+201012345678', '-2+3', '@SUM(A1)', '\t=1', '  =1', '\r=1'])('defuses %j', bad => {
-    expect(toCsv(['h'], [[bad]]).split('\r\n').slice(1).join('\r\n').replace(/^"/, '')).toMatch(/^'/)
+  it.each(['=1+1', '+201012345678', '-2+3', '@SUM(A1)'])('keeps %j as text', bad => {
+    const xml = file([['', bad]])
+    expect(xml).toContain(`t="inlineStr"><is><t xml:space="preserve">${bad}</t>`)
+    expect(xml).not.toContain('<f>')
   })
-  it('leaves real numbers alone', () => {
-    expect(toCsv(['h'], [[-5], [NaN], [1.5]])).toBe('h\r\n-5\r\n\r\n1.5')
+  it('survives characters that would damage the file', () => {
+    const xml = file([['مش تاريخ', 'أ & <ب> "ج"\u0001']])
+    expect(xml).toContain('أ &amp; &lt;ب&gt; &quot;ج&quot;</t>')
+    expect(xml).toContain('مش تاريخ')
+  })
+  it('keeps numbers as numbers', () => {
+    const xml = file([['', -5], ['', 1.5], ['', NaN]])
+    expect(xml).toContain('<v>-5</v>')
+    expect(xml).toContain('<v>1.5</v>')
+    expect(xml).not.toContain('NaN')
   })
 })
 

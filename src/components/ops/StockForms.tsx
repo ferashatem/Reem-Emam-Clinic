@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import { getMovements, MOVEMENT_KIND, moveStock, saveItem } from '../../services/inventory'
 import { useAuth } from '../../context/AuthContext'
 import { messageFor, useLoader } from '../../hooks/useLoader'
+import DataTable from '../ui/DataTable'
 import { ErrorState, LoadingBlock } from '../ui/Feedback'
 import { Field, Input, Textarea } from '../ui/Form'
 import { asBranch } from '../../utils/branches'
@@ -168,21 +169,30 @@ export function MovementHistory({ item }: { item: InventoryItem }) {
   if (error) return <ErrorState message={error} onRetry={reload} />
   if (!data?.length) return <p className="text-sm text-gray-500 text-center py-8">مفيش حركات متسجلة على الصنف ده</p>
   return (
-    <ul className="space-y-2.5">
-      {data.map(m => (
-        <li key={m.id} className="rounded-xl border p-3" style={{ borderColor: C.primarySoft }}>
-          <div className="flex justify-between gap-3 text-sm">
-            <strong style={{ color: C.text }}>{MOVEMENT_KIND[m.kind] ?? m.kind}</strong>
-            <span className="font-bold" style={{ color: m.delta < 0 ? C.red : C.green }}>
+    <DataTable
+      rows={data} getRowId={m => m.id} rowsPerPageOptions={[5, 10, 25]} minWidth={440}
+      columns={[
+        { id: 'when', label: 'إمتى', width: 120, render: m => <span className="text-xs text-gray-500">{when(m)}</span> },
+        {
+          id: 'what', label: 'الحركة',
+          render: m => (
+            <>
+              <strong style={{ color: C.text }}>{MOVEMENT_KIND[m.kind] ?? m.kind}</strong>
+              {m.reason && <p className="text-gray-600 wrap-break-word">{m.reason}</p>}
+              {m.created_by_name && <p className="text-xs text-gray-500">{m.created_by_name}</p>}
+            </>
+          ),
+        },
+        {
+          id: 'delta', label: 'الكمية', width: 100,
+          render: m => (
+            <span className="font-bold whitespace-nowrap" style={{ color: m.delta < 0 ? C.red : C.green }}>
               <bdi>{m.delta > 0 ? '+' : ''}{count(m.delta)}</bdi> {item.unit}
             </span>
-          </div>
-          {m.reason && <p className="text-sm text-gray-600 mt-1 wrap-break-word">{m.reason}</p>}
-          <p className="text-xs text-gray-500 mt-1">
-            بقى {count(m.quantity_after)} · {when(m)}{m.created_by_name && ` · ${m.created_by_name}`}
-          </p>
-        </li>
-      ))}
-    </ul>
+          ),
+        },
+        { id: 'after', label: 'بقى', width: 70, render: m => count(m.quantity_after) },
+      ]}
+    />
   )
 }

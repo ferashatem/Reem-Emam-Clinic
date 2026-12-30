@@ -12,6 +12,7 @@ import { useConfirm } from '../../components/ui/ConfirmDialog'
 import Modal from '../../components/ui/Modal'
 import PageHeader from '../../components/ui/PageHeader'
 import StatCard from '../../components/ui/StatCard'
+import DataTable, { type Column } from '../../components/ui/DataTable'
 import EmptyState from '../../components/ui/EmptyState'
 import Tabs from '../../components/ui/Tabs'
 import { LoadingBlock, ErrorState } from '../../components/ui/Feedback'
@@ -25,7 +26,7 @@ import { splitEvenly, totalsByMethod } from '../../components/money/ledger'
 import {
   BRANCHES, BRANCH_INFO, DEFAULT_BRANCH, asBranch, branchOfReservation,
 } from '../../utils/branches'
-import { downloadCsv } from '../../utils/csv'
+import { downloadXlsx } from '../../utils/xlsx'
 import { dueOf, isPriced, methodLabel, sumPayments } from '../../utils/pricing'
 import { isISODate, parseAmount, roundMoney } from '../../utils/validators'
 import type {
@@ -342,7 +343,7 @@ export default function Accounting() {
     }
   }
 
-  function exportCsv() {
+  function exportExcel() {
     const incoming = book.payments.map(p => {
       const refund = p.kind === 'refund'
       return [
@@ -355,20 +356,117 @@ export default function Accounting() {
       e.date, 'مصروف', `${categoryOf(e.category).label} — ${e.title}`, '', '', '', toNumber(e.amount),
       e.note ?? '', e.created_by_name ?? '',
     ])
-    const summary = (label: string, value: number) => ['', label, '', '', '', value, '', '', '']
-    downloadCsv(
-      `حسابات-${branch}-${month}`,
-      ['التاريخ', 'النوع', 'البند', 'العميلة', 'طريقة الدفع', 'داخل', 'خارج', 'ملاحظة', 'سجلتها'],
-      [
-        ...[...incoming, ...outgoing].sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-        [],
-        summary('صافي التحصيلات', book.revenue),
-        summary('إجمالي المصاريف', book.totalExpenses),
-        summary('صافي الربح', book.netProfit),
-        ...book.shares.map(p => summary(`نصيب ${p.name}`, p.amount)),
-      ]
-    )
+    const moves = [...incoming, ...outgoing].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    const sum = (column: number) => roundMoney(moves.reduce((s, r) => s + toNumber(r[column]), 0))
+    const title = `حسابات ${BRANCH_INFO[branch].name} — ${formatMonthAr(month)}`
+    const subtitle = `المبالغ بالجنيه — الملف نزل يوم ${formatDateShort(todayISO())}`
+    try {
+      downloadXlsx(`حسابات-${BRANCH_INFO[branch].name}-${month}`, [
+        {
+          name: 'حركة الشهر', title, subtitle, freeze: true,
+          widths: [15, 15, 30, 22, 16, 15, 15, 34, 18],
+          cards: [
+            { label: 'صافي التحصيلات', value: book.revenue },
+            { label: 'إجمالي المصاريف', value: book.totalExpenses },
+            { label: 'صافي الربح', value: book.netProfit },
+            ...book.shares.map(p => ({ label: `نصيب ${p.name}`, value: p.amount })),
+          ],
+          tables: [{
+            columns: [
+              { label: 'التاريخ', kind: 'date' }, { label: 'النوع', kind: 'center' }, { label: 'البند', kind: 'text' },
+              { label: 'العميلة', kind: 'text' }, { label: 'طريقة الدفع', kind: 'center' },
+              { label: 'داخل', kind: 'in' }, { label: 'خارج', kind: 'out' },
+              { label: 'ملاحظة', kind: 'text' }, { label: 'سجلتها', kind: 'center' },
+            ],
+            rows: moves,
+            total: ['الإجمالي', '', '', '', '', sum(5), sum(6), '', ''],
+            empty: 'مفيش حركات الشهر ده',
+          }],
+        },
+        {
+          name: 'الملخص', title, subtitle, widths: [36, 20],
+          tables: [
+            {
+              title: 'صافي الربح',
+              columns: [{ label: 'البند', kind: 'text' }, { label: 'المبلغ', kind: 'money' }],
+              rows: [
+                ['تحصيلات الجلسات', book.sessionRevenue], ['بيع الباكدجات', book.packageRevenue],
+                ['صافي التحصيلات', book.revenue], ['إجمالي المصاريف', book.totalExpenses],
+              ],
+              total: ['صافي الربح', book.netProfit],
+            },
+            {
+              title: 'تقسيم الربح',
+              columns: [{ label: 'الشريكة', kind: 'text' }, { label: 'نصيبها', kind: 'money' }],
+              rows: book.shares.map(p => [p.name, p.amount]),
+            },
+            {
+              title: 'التحصيلات حسب طريقة الدفع', empty: 'مفيش تحصيلات الشهر ده',
+              columns: [{ label: 'الطريقة', kind: 'text' }, { label: 'المبلغ', kind: 'money' }],
+              rows: book.byMethod.map(m => [plain(m.label), m.total]),
+              total: ['الإجمالي', book.revenue],
+            },
+            {
+              title: 'المصاريف حسب النوع', empty: 'مفيش مصاريف مسجلة الشهر ده',
+              columns: [{ label: 'النوع', kind: 'text' }, { label: 'المبلغ', kind: 'money' }],
+              rows: book.byCategory.map(c => [c.label, c.total]),
+              total: ['الإجمالي', book.totalExpenses],
+            },
+          ],
+        },
+      ])
+    } catch {
+      toast.error('مقدرناش ننزّل الملف — حاولي تاني')
+    }
   }
+
+  const expenseColumns: Column<Expense>[] = [
+    {
+      id: 'title', label: 'البند', sortValue: e => e.title,
+      render: e => (
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0" style={{ backgroundColor: C.bg }}>
+            {categoryOf(e.category).icon}
+          </span>
+          <div className="min-w-0">
+            <p className="font-semibold wrap-break-word">{e.title}</p>
+            {e.note && <p className="text-xs text-gray-400 wrap-break-word">{e.note}</p>}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'category', label: 'النوع', width: 150, sortValue: e => categoryOf(e.category).label,
+      render: e => (
+        <span className="text-xs px-2.5 py-1 rounded-full whitespace-nowrap" style={{ backgroundColor: C.bg, color: C.primary }}>
+          {categoryOf(e.category).label}
+        </span>
+      ),
+    },
+    {
+      id: 'date', label: 'التاريخ', width: 140, sortValue: e => e.date,
+      render: e => <span className="text-gray-500 whitespace-nowrap">{formatDateShort(e.date)}</span>,
+    },
+    { id: 'by', label: 'سجلتها', width: 140, render: e => <span className="text-gray-500">{e.created_by_name || '—'}</span> },
+    {
+      id: 'amount', label: 'المبلغ', width: 120, sortValue: e => toNumber(e.amount),
+      render: e => <span className="font-bold whitespace-nowrap" style={{ color: C.red }}>{formatMoney(e.amount)}</span>,
+    },
+    {
+      id: 'actions', label: '', align: 'left', width: 150,
+      render: e => !locked && (
+        <div className="flex gap-1.5 sm:justify-end">
+          <Button size="sm" variant="outline" onClick={() => openExpense(e)}>تعديل</Button>
+          {/* Paid out of the drawer: it's taken off by correcting that day's count. */}
+          {!e.cash_closing_id && (
+            <Button size="sm" variant="outline" onClick={() => handleDeleteExpense(e)} style={{ borderColor: '#FECACA', color: C.red }}>
+              مسح
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ]
 
   const profitable = book.netProfit >= 0
 
@@ -560,7 +658,7 @@ export default function Accounting() {
                     🔒 إقفال شهر {formatMonthAr(month)}
                   </Button>
                 )}
-                <Button variant="outline" onClick={exportCsv}>⬇️ تنزيل الشهر Excel (CSV)</Button>
+                <Button variant="outline" onClick={exportExcel}>⬇️ تنزيل الشهر Excel</Button>
                 {!ended && (
                   <p className="text-xs text-gray-500">
                     الشهر لسه شغال — الإقفال بيتفتح بعد آخر يوم فيه، عشان الأرقام متتغيرش بعد ما تتقسم.
@@ -607,72 +705,7 @@ export default function Accounting() {
                     action={locked ? undefined : <Button onClick={() => openExpense()}>+ إضافة مصروف</Button>}
                   />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm min-w-140">
-                      <thead>
-                        <tr className="text-xs text-gray-400">
-                          <Th>البند</Th>
-                          <Th>النوع</Th>
-                          <Th>التاريخ</Th>
-                          <Th align="end">المبلغ</Th>
-                          <Th align="end"> </Th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {book.expenses.map(e => {
-                          const cat = categoryOf(e.category)
-                          return (
-                            <tr key={e.id} className="border-t" style={{ borderColor: C.bg }}>
-                              <td className="px-3 py-3">
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <span
-                                    className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0"
-                                    style={{ backgroundColor: C.bg }}
-                                  >
-                                    {cat.icon}
-                                  </span>
-                                  <div className="min-w-0">
-                                    <p className="font-semibold truncate">{e.title}</p>
-                                    {e.note && <p className="text-xs text-gray-400 truncate">{e.note}</p>}
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="px-3 py-3">
-                                <span
-                                  className="text-xs px-2.5 py-1 rounded-full whitespace-nowrap"
-                                  style={{ backgroundColor: C.bg, color: C.primary }}
-                                >
-                                  {cat.label}
-                                </span>
-                              </td>
-                              <td className="px-3 py-3 text-gray-500 whitespace-nowrap">
-                                {formatDateShort(e.date)}
-                                {e.created_by_name && (
-                                  <span className="block text-[11px] text-gray-400">{e.created_by_name}</span>
-                                )}
-                              </td>
-                              <td className="px-3 py-3 text-end font-bold whitespace-nowrap" style={{ color: C.red }}>
-                                {formatMoney(e.amount)}
-                              </td>
-                              <td className="px-3 py-3">
-                                {!locked && <div className="flex gap-1.5 justify-end">
-                                  <Button size="sm" variant="outline" onClick={() => openExpense(e)}>تعديل</Button>
-                                  {/* Paid out of the drawer: it's taken off by correcting that day's count. */}
-                                  {!e.cash_closing_id && <Button
-                                    size="sm" variant="outline"
-                                    onClick={() => handleDeleteExpense(e)}
-                                    style={{ borderColor: '#FECACA', color: C.red }}
-                                  >
-                                    مسح
-                                  </Button>}
-                                </div>}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable flush columns={expenseColumns} rows={book.expenses} getRowId={e => e.id} resetKey={`${month}|${branch}`} />
                 )}
               </Panel>
             </div>
@@ -780,6 +813,47 @@ function Breakdown({
   )
 }
 
+const closingColumns: Column<MonthlyClosing>[] = [
+  {
+    id: 'month', label: 'الشهر', sortValue: c => c.month,
+    render: c => (
+      <>
+        <p className="font-semibold whitespace-nowrap" style={{ color: C.primary }}>{c.locked ? '🔒' : '🔓'} {formatMonthAr(c.month)}</p>
+        <p className="text-[11px] text-gray-400">{c.payments_count ?? 0} عملية دفع</p>
+      </>
+    ),
+  },
+  { id: 'sessions', label: 'جلسات', width: 90, sortValue: c => toNumber(c.sessions_count), render: c => c.sessions_count ?? 0 },
+  {
+    id: 'revenue', label: 'تحصيلات', width: 130, sortValue: c => toNumber(c.total_revenue),
+    render: c => <span className="whitespace-nowrap" style={{ color: C.green }}>{formatMoney(c.total_revenue)}</span>,
+  },
+  {
+    id: 'expenses', label: 'مصاريف', width: 130, sortValue: c => toNumber(c.total_expenses),
+    render: c => <span className="text-gray-500 whitespace-nowrap">{formatMoney(c.total_expenses)}</span>,
+  },
+  {
+    id: 'net', label: 'صافي', width: 130, sortValue: c => toNumber(c.net_profit),
+    render: c => (
+      <span className="font-bold whitespace-nowrap" style={{ color: toNumber(c.net_profit) >= 0 ? C.green : C.red }}>
+        {signedMoney(toNumber(c.net_profit))}
+      </span>
+    ),
+  },
+  {
+    id: 'partners', label: 'نصيب كل شريكة',
+    render: c => (
+      <div className="flex flex-wrap gap-1.5">
+        {c.partners?.length > 0 ? c.partners.map(p => (
+          <span key={p.name} className="text-[11px] px-2.5 py-1 rounded-full whitespace-nowrap" style={{ backgroundColor: C.bg, color: C.primary }}>
+            {p.name}: {signedMoney(toNumber(p.amount))}
+          </span>
+        )) : <span className="text-gray-300">—</span>}
+      </div>
+    ),
+  },
+]
+
 function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick: (month: string) => void }) {
   // Oldest first reads like a timeline; the bars share one scale so months compare.
   const months = [...closings].sort((a, b) => a.month.localeCompare(b.month))
@@ -819,7 +893,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
       </div>
 
       <Panel
-        title="أداء الشهور — تحصيلات مقابل مصاريف"
+        title="أداء آخر ١٢ شهر — تحصيلات مقابل مصاريف"
         action={
           <div className="flex items-center gap-3 text-xs text-gray-500">
             <span className="flex items-center gap-1.5">
@@ -832,7 +906,7 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
         }
       >
         <div className="space-y-3 px-3 py-1">
-          {months.map(c => (
+          {months.slice(-12).map(c => (
             <div key={c.id} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-3">
               <span className="text-xs text-gray-500 truncate">{formatMonthAr(c.month)}</span>
               <div className="space-y-1">
@@ -848,69 +922,10 @@ function ClosingsList({ closings, onPick }: { closings: MonthlyClosing[]; onPick
         title="أرشيف الشهور"
         action={<span className="text-xs text-gray-400">اضغطي على الشهر لتفاصيله</span>}
       >
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-160">
-            <thead>
-              <tr className="text-xs text-gray-400">
-                <Th>الشهر</Th>
-                <Th align="end">جلسات</Th>
-                <Th align="end">تحصيلات</Th>
-                <Th align="end">مصاريف</Th>
-                <Th align="end">صافي</Th>
-                <Th align="end">نصيب كل شريكة</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...months].reverse().map(c => {
-                const net = toNumber(c.net_profit)
-                const profitable = net >= 0
-                return (
-                  <tr
-                    key={c.id}
-                    onClick={() => onPick(c.month)}
-                    className="border-t cursor-pointer hover:bg-black/2"
-                    style={{ borderColor: C.bg }}
-                  >
-                    <td className="px-3 py-3">
-                      <p className="font-semibold whitespace-nowrap" style={{ color: C.primary }}>
-                        {c.locked ? '🔒' : '🔓'} {formatMonthAr(c.month)}
-                      </p>
-                      <p className="text-[11px] text-gray-400">{c.payments_count ?? 0} عملية دفع</p>
-                    </td>
-                    <td className="px-3 py-3 text-end text-gray-600">{c.sessions_count ?? 0}</td>
-                    <td className="px-3 py-3 text-end whitespace-nowrap" style={{ color: C.green }}>
-                      {formatMoney(c.total_revenue)}
-                    </td>
-                    <td className="px-3 py-3 text-end text-gray-500 whitespace-nowrap">
-                      {formatMoney(c.total_expenses)}
-                    </td>
-                    <td
-                      className="px-3 py-3 text-end font-bold whitespace-nowrap"
-                      style={{ color: profitable ? C.green : C.red }}
-                    >
-                      {signedMoney(net)}
-                    </td>
-                    <td className="px-3 py-3 text-end">
-                      <div className="flex flex-wrap gap-1.5 justify-end">
-                        {c.partners?.length > 0
-                          ? c.partners.map(p => (
-                              <span
-                                key={p.name}
-                                className="text-[11px] px-2.5 py-1 rounded-full whitespace-nowrap"
-                                style={{ backgroundColor: C.bg, color: C.primary }}
-                              >
-                                {p.name}: {signedMoney(toNumber(p.amount))}
-                              </span>
-                            ))
-                          : <span className="text-gray-300">—</span>}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          flush columns={closingColumns} rows={[...months].reverse()} getRowId={c => c.id}
+          rowsPerPageOptions={[12, 24]} onRowClick={c => onPick(c.month)}
+        />
       </Panel>
     </div>
   )
@@ -959,13 +974,5 @@ function KpiCard({ label, value, hint, color = C.primary }: {
       <p className="text-xl sm:text-2xl font-bold wrap-break-word" style={{ color }}>{value}</p>
       {hint && <p className="text-xs text-gray-400 mt-1">{hint}</p>}
     </div>
-  )
-}
-
-function Th({ children, align = 'start' }: { children: ReactNode; align?: 'start' | 'end' }) {
-  return (
-    <th className={`px-3 pb-2 pt-1 font-medium ${align === 'end' ? 'text-end' : 'text-start'}`}>
-      {children}
-    </th>
   )
 }

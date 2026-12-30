@@ -13,8 +13,9 @@ export function normalizeDigits(value: string): string {
     .replace(/٬/g, '')
 }
 
+/** `\p{Cf}`: the invisible direction marks that come along when a number is copied out of WhatsApp. */
 const cleanPhone = (phone: string) =>
-  normalizeDigits(phone ?? '').replace(/[\s\-().]/g, '').replace(/^00/, '+')
+  normalizeDigits(phone ?? '').replace(/[\s\-().\p{Cf}]/gu, '').replace(/^00/, '+')
 
 export function validateEgyptianPhone(phone: string): boolean {
   return phoneRegex.test(cleanPhone(phone))

@@ -35,8 +35,6 @@ import type { Branch, ClientPackage, Payment, Reservation } from '../../types'
 
 /** How far back this screen looks — see the loader for why it isn't "forever". */
 const COLLECTION_WINDOW_DAYS = 90
-/** Debts shown before «عرض الكل». */
-const DEBTS_SHOWN = 12
 
 const signedMoney = (n: number) => `${n < 0 ? '−' : ''}${formatMoney(Math.abs(n))}`
 
@@ -73,7 +71,6 @@ export default function Payments() {
   const [date, setDate] = useState(today)
   const [branch, setBranch] = useState<Branch | 'all'>('all')
   const [method, setMethod] = useState('all')
-  const [showAllDebts, setShowAllDebts] = useState(false)
 
   const [closing, setClosing] = useState<Reservation | null>(null)
   const [collecting, setCollecting] = useState<ClientPackage | null>(null)
@@ -82,11 +79,17 @@ export default function Payments() {
 
   const payments = useMemo(() => ofBranch(data?.payments ?? [], branch), [data, branch])
   const dayPayments = useMemo(() => payments.filter(p => p.date === date), [payments, date])
+  const listed = tab === 'day' ? dayPayments : payments
   const visible = useMemo(
-    () => (tab === 'day' ? dayPayments : payments)
-      .filter(p => method === 'all' || (p.method ?? 'cash') === method),
-    [tab, dayPayments, payments, method]
+    () => listed.filter(p => method === 'all' || (p.method ?? 'cash') === method),
+    [listed, method]
   )
+  /** The picked method stays on show even with nothing in it, so it can be let go of. */
+  const methodTotals = useMemo(() => {
+    const totals = totalsByMethod(listed)
+    return method === 'all' || totals.some(m => m.method === method)
+      ? totals : [...totals, { method, label: methodLabel(method), total: 0 }]
+  }, [listed, method])
 
   /**
    * Sessions that happened (or are confirmed for today) and aren't settled yet,
@@ -120,6 +123,53 @@ export default function Payments() {
 
   const oldest = daysAgo(COLLECTION_WINDOW_DAYS)
   const dayInRange = isISODate(date) && date >= oldest && date <= today
+
+  const debtColumns: Column<Debt>[] = [
+    {
+      id: 'client', label: 'العميلة', sortValue: d => d.row.client_name ?? '',
+      render: d => <p className="font-semibold" style={{ color: C.text }}>{d.row.client_name || 'عميلة محذوفة'}</p>,
+    },
+    {
+      id: 'what', label: 'على إيه',
+      render: d => (
+        <span className="text-gray-600">
+          {d.kind === 'session' ? d.row.service_name || '—' : `🎁 باكدچ «${d.row.name}»`}
+        </span>
+      ),
+    },
+    {
+      id: 'date', label: 'التاريخ', sortValue: d => d.date, width: 170,
+      render: d => (
+        <span className="text-gray-600 whitespace-nowrap">
+          {d.kind === 'session' ? `${formatDateShort(d.row.date)} · ${formatTime(d.row.time)}` : formatDateShort(d.row.sold_at)}
+        </span>
+      ),
+    },
+    { id: 'branch', label: 'الفرع', width: 90, render: d => <BranchPill branch={d.branch} /> },
+    {
+      id: 'due', label: 'المستحق', sortValue: dueOfDebt, width: 150,
+      render: d => {
+        const unpriced = d.kind === 'session' && !isPriced(d.row)
+        const paid = toNumber(d.row.paid_amount)
+        return (
+          <span className="font-bold whitespace-nowrap" style={{ color: unpriced ? C.primary : '#B45309' }}>
+            {unpriced ? 'لسه متسعّرتش' : formatMoney(dueOfDebt(d))}
+            {paid > 0 && (
+              <span className="block text-xs font-normal text-gray-500">{unpriced ? 'عربون' : 'دفعت'} {formatMoney(paid)}</span>
+            )}
+          </span>
+        )
+      },
+    },
+    {
+      id: 'actions', label: '', align: 'left', width: 130,
+      render: d => (
+        <Button size="sm" onClick={() => (d.kind === 'session' ? setClosing(d.row) : setCollecting(d.row))}>
+          {d.kind === 'session' && !isPriced(d.row) ? 'إنهاء الجلسة' : 'استلام'}
+        </Button>
+      ),
+    },
+  ]
 
   const columns: Column<Payment>[] = [
     {
@@ -261,19 +311,10 @@ export default function Payments() {
               <h2 className="text-sm font-bold mb-3" style={{ color: C.primary }}>
                 مستنية الدفع ({debts.length})
               </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {(showAllDebts ? debts : debts.slice(0, DEBTS_SHOWN)).map(d => (
-                  <DebtCard
-                    key={`${d.kind}-${d.id}`} debt={d} due={dueOfDebt(d)}
-                    onCollect={() => (d.kind === 'session' ? setClosing(d.row) : setCollecting(d.row))}
-                  />
-                ))}
-              </div>
-              {debts.length > DEBTS_SHOWN && (
-                <Button size="sm" variant="outline" className="mt-3" onClick={() => setShowAllDebts(s => !s)}>
-                  {showAllDebts ? 'عرض أقل' : `عرض الكل (${debts.length})`}
-                </Button>
-              )}
+              <DataTable
+                columns={debtColumns} rows={debts} getRowId={d => `${d.kind}-${d.id}`} resetKey={branch}
+                rowsPerPageOptions={[5, 10, 25, 50]}
+              />
             </section>
           )}
 
@@ -300,19 +341,18 @@ export default function Payments() {
             </div>
           </div>
 
-          {tab === 'day' && dayPayments.length > 0 && (
-            <div className="flex flex-wrap gap-2 mb-4">
-              {totalsByMethod(dayPayments).map(m => (
-                <span
-                  key={m.method} className="px-3 py-2 rounded-xl text-sm bg-white border"
-                  style={{ borderColor: C.primarySoft }}
-                >
-                  {m.label} <b style={{ color: m.total < 0 ? C.red : C.green }}>{signedMoney(m.total)}</b>
-                </span>
+          {methodTotals.length > 0 && (
+            <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="اعرضي حسب طريقة الدفع">
+              {methodTotals.map(m => (
+                <MethodChip
+                  key={m.method} label={m.label} total={m.total} active={method === m.method}
+                  onClick={() => setMethod(method === m.method ? 'all' : m.method)}
+                />
               ))}
-              <span className="px-3 py-2 rounded-xl text-sm text-white" style={{ backgroundColor: C.primary }}>
-                الإجمالي{branch === 'all' && ' (الفرعين)'} <b>{signedMoney(sumPayments(dayPayments))}</b>
-              </span>
+              <MethodChip
+                label={`الإجمالي${branch === 'all' ? ' (الفرعين)' : ''}`} total={sumPayments(listed)}
+                active={method === 'all'} onClick={() => setMethod('all')}
+              />
             </div>
           )}
 
@@ -320,6 +360,7 @@ export default function Payments() {
             columns={columns}
             rows={visible}
             getRowId={p => p.id}
+            resetKey={`${tab}|${date}|${branch}|${method}`}
             empty={
               <EmptyState
                 icon="💰"
@@ -354,34 +395,19 @@ export default function Payments() {
   )
 }
 
-function DebtCard({ debt, due, onCollect }: { debt: Debt; due: number; onCollect: () => void }) {
-  const unpriced = debt.kind === 'session' && !isPriced(debt.row)
-  const paid = toNumber(debt.row.paid_amount)
+/** A method's total that also narrows the list to its payments. */
+function MethodChip({ label, total, active, onClick }: {
+  label: string; total: number; active: boolean; onClick: () => void
+}) {
   return (
-    <div
-      className="bg-white rounded-2xl p-4 border shadow-sm flex items-center gap-3"
-      style={{ borderColor: unpriced ? C.primarySoft : '#FDBA74' }}
+    <button
+      type="button" aria-pressed={active} onClick={onClick}
+      className="min-h-11 px-3 py-2 rounded-xl text-sm border cursor-pointer transition-shadow hover:shadow-md"
+      style={active
+        ? { backgroundColor: C.primary, borderColor: C.primary, color: '#fff' }
+        : { backgroundColor: '#fff', borderColor: C.primarySoft, color: C.text }}
     >
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
-          <p className="font-semibold text-sm truncate">{debt.row.client_name || 'عميلة محذوفة'}</p>
-          <BranchPill branch={debt.branch} />
-        </div>
-        <p className="text-xs text-gray-500 truncate">
-          {debt.kind === 'session'
-            ? `${debt.row.service_name || '—'} · ${formatDateShort(debt.row.date)} · ${formatTime(debt.row.time)}`
-            : `🎁 باكدچ «${debt.row.name}» · ${formatDateShort(debt.row.sold_at)}`}
-        </p>
-        <p className="text-sm font-bold mt-1" style={{ color: unpriced ? C.primary : '#B45309' }}>
-          {unpriced ? 'لسه متسعّرتش' : `مستحق: ${formatMoney(due)}`}
-          {paid > 0 && (
-            <span className="text-xs font-normal text-gray-500 ms-2">
-              ({unpriced ? 'عربون' : 'دفعت'} {formatMoney(paid)})
-            </span>
-          )}
-        </p>
-      </div>
-      <Button size="sm" onClick={onCollect}>{unpriced ? 'إنهاء الجلسة' : 'استلام'}</Button>
-    </div>
+      {label} <b style={active ? undefined : { color: total < 0 ? C.red : C.green }}>{signedMoney(total)}</b>
+    </button>
   )
 }

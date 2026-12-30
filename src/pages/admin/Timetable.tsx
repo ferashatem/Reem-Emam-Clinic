@@ -17,7 +17,7 @@ import { BRANCHES, BRANCH_INFO, reservationsOfBranch } from '../../utils/branche
 import { WEEKDAYS, closedReason } from '../../utils/closedDays'
 import { formatDateAr, formatDateShort, formatTime, todayISO } from '../../utils/formatters'
 import { sessionMinutes } from '../../utils/services'
-import { CLINIC_SLOTS, freeMinutes, hoursHeld, minutesOf, slotOf, slotUsage } from '../../utils/slots'
+import { CLINIC_SLOTS, freePlaces, hoursHeld, minutesOf, slotOf, slotUsage } from '../../utils/slots'
 import { C } from '../../theme'
 import type { Branch, Reservation, ReservationStatus } from '../../types'
 
@@ -46,6 +46,7 @@ interface Hour {
   bookings: Reservation[]
   /** A longer session that started earlier and is still running in this hour. */
   running: Reservation[]
+  /** How many more clients it takes. */
   free: number
 }
 
@@ -78,7 +79,7 @@ export default function Timetable() {
     for (const date of days) {
       const usage = slotUsage(mine, date, null, r => sessionMinutes(byId.get(r.service_id), services))
       for (const slot of CLINIC_SLOTS) {
-        out.set(`${date} ${slot}`, { bookings: [], running: [], free: freeMinutes(usage.get(slot) ?? 0) })
+        out.set(`${date} ${slot}`, { bookings: [], running: [], free: freePlaces(usage.get(slot) ?? 0) })
       }
     }
     // A cancelled booking has no place on the wall; a no-show stays, faded.
@@ -135,10 +136,10 @@ export default function Timetable() {
             className="flex-1 w-full min-h-8 rounded-lg border border-dashed text-xs text-gray-400 hover:bg-white hover:text-[#8B3A52] transition-colors"
             style={{ borderColor: C.primarySoft }}
           >
-            {hour.bookings.length > 0 ? `+ فاضل ${hour.free} د` : '+'}
+            {hour.bookings.length + hour.running.length > 0 ? '+ فاضل مكان' : '+'}
           </button>
         ) : hour.bookings.length > 0 && hour.free > 0 && (
-          <span className="text-[11px] text-gray-400 px-1">فاضل {hour.free} د</span>
+          <span className="text-[11px] text-gray-400 px-1">فاضل مكان</span>
         )}
       </div>
     )

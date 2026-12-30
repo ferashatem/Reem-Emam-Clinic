@@ -10,6 +10,7 @@ import { useLoader } from '../../hooks/useLoader'
 import { useBasePath } from '../../hooks/useBasePath'
 import { useBookingDesk, useBookingsSaved } from '../../components/desk/bookingDesk'
 import PageHeader from '../../components/ui/PageHeader'
+import DataTable from '../../components/ui/DataTable'
 import StatCard from '../../components/ui/StatCard'
 import StatusBadge from '../../components/ui/StatusBadge'
 import { BranchPill } from '../../components/ui/Pills'
@@ -203,37 +204,30 @@ export default function Dashboard() {
             <p className="text-sm text-gray-500">مفيش مواعيد النهاردة</p>
           </div>
         ) : (
-          <div className="space-y-2.5">
-            {view.visits.map(r => {
-              const row = (
-                <>
-                  <p className="text-sm font-bold text-center min-w-14.5 shrink-0" style={{ color: C.primary }}>{formatTime(r.time)}</p>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-sm truncate">{r.client_name || '—'}</p>
-                    <p className="text-xs text-gray-500 truncate">{r.service_name || '—'}</p>
-                    <BranchPill branch={branchOfReservation(r)} className="mt-1" />
-                  </div>
-                  <div className="text-end shrink-0">
-                    <p className="text-sm font-semibold mb-1" style={{ color: C.gold }}>
-                      {r.package_id ? 'باكدچ' : isPriced(r) ? formatMoney(r.price_at_booking) : '—'}
-                    </p>
-                    <StatusBadge status={r.status} />
-                  </div>
-                </>
-              )
-              const className = 'flex items-center gap-3 sm:gap-4 p-3 rounded-xl border transition-colors'
-              const style = { borderColor: C.primarySoft }
-
-              // Website requests have no patient file until the assistant confirms them
-              return r.client_id ? (
-                <Link key={r.id} to={`${base}/patients/${r.client_id}`} className={`${className} hover:bg-[#FDF6F0]/60`} style={style}>
-                  {row}
-                </Link>
-              ) : (
-                <div key={r.id} className={className} style={style}>{row}</div>
-              )
-            })}
-          </div>
+          <DataTable
+            flush rows={view.visits} getRowId={r => r.id}
+            columns={[
+              { id: 'time', label: 'المعاد', width: 100, render: r => <span className="font-bold whitespace-nowrap" style={{ color: C.primary }}>{formatTime(r.time)}</span> },
+              {
+                id: 'client', label: 'العميلة',
+                // Website requests have no patient file until the assistant confirms them
+                render: r => (r.client_id
+                  ? <Link to={`${base}/patients/${r.client_id}`} className="font-medium underline-offset-2 hover:underline">{r.client_name || '—'}</Link>
+                  : <span className="font-medium">{r.client_name || '—'}</span>),
+              },
+              { id: 'service', label: 'الخدمة', render: r => <span className="text-gray-600">{r.service_name || '—'}</span> },
+              { id: 'branch', label: 'الفرع', width: 90, render: r => <BranchPill branch={branchOfReservation(r)} /> },
+              { id: 'status', label: 'الحالة', width: 120, render: r => <StatusBadge status={r.status} /> },
+              {
+                id: 'price', label: 'السعر', width: 110,
+                render: r => (
+                  <span className="font-semibold whitespace-nowrap" style={{ color: C.gold }}>
+                    {r.package_id ? 'باكدچ' : isPriced(r) ? formatMoney(r.price_at_booking) : '—'}
+                  </span>
+                ),
+              },
+            ]}
+          />
         )}
       </section>
     </div>

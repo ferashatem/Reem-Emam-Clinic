@@ -18,25 +18,33 @@ const ask = (over: Partial<Parameters<typeof requestBooking>[0]> = {}) => reques
 })
 
 describe('the desk', () => {
-  it('fits two half hours in one hour, and no third', async () => {
-    await book()
-    await book({ client: MONA })
-    await expect(book()).rejects.toThrow(/فاضل فيها 0 دقيقة/)
+  it.each(['candela', 'hour'])('takes two clients in an hour, and no third — %s', async serviceId => {
+    await book({ serviceId })
+    await book({ serviceId, client: MONA })
+    await expect(book({ serviceId })).rejects.toThrow(/كاملة.*منى/)
     expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60 })
   })
 
-  it('never double-books when several people press save together', async () => {
+  it('an hour overfull from before still lets its own bookings be corrected', async () => {
+    for (const id of ['a', 'b', 'c']) await seedBooking(id, { date: DAY, duration_minutes: 20 })
+    await book({ id: 'a', notes: 'اتأكدت' })
+    await expect(book({ client: MONA })).rejects.toThrow(/كاملة/)
+    await book({ id: 'a', time: '11:00' })
+    await expect(book({ id: 'a', time: '10:00' })).rejects.toThrow(/كاملة/)
+  })
+
+  it('never lets a third in when several people press save together', async () => {
     const all = await Promise.allSettled(
       Array.from({ length: 4 }, () => book({ serviceId: 'hour' }))
     )
-    expect(all.filter(r => r.status === 'fulfilled')).toHaveLength(1)
-    expect(await getReservations({ date: DAY })).toHaveLength(1)
+    expect(all.filter(r => r.status === 'fulfilled')).toHaveLength(2)
+    expect(await getReservations({ date: DAY })).toHaveLength(2)
   })
 
   it('keeps the two rooms apart', async () => {
     await book({ serviceId: 'hour' })
     await book({ serviceId: 'consult' })
-    expect((await peek(`availability/${DAY}_consult`))?.used).toEqual({ '10:00': 60 })
+    expect((await peek(`availability/${DAY}_consult`))?.used).toEqual({ '10:00': 30 })
   })
 
   it('frees the old hour when a booking moves', async () => {
@@ -50,18 +58,19 @@ describe('the desk', () => {
     const id = await book({ serviceId: 'hour' })
     await setReservationStatus({ id, to: 'cancelled', reason: 'اعتذرت' })
     await book({ serviceId: 'hour', client: MONA })
-    await expect(setReservationStatus({ id, to: 'confirmed' })).rejects.toThrow(/فاضل فيها 0/)
+    await book({ client: MONA })
+    await expect(setReservationStatus({ id, to: 'confirmed' })).rejects.toThrow(/كاملة/)
   })
 
   it('a 90-minute session holds both its hours, and needs both', async () => {
     const id = await book({ serviceId: 'long' })
-    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60, '11:00': 60 })
-    await expect(book({ client: MONA, time: '11:00' })).rejects.toThrow(/فاضل فيها 0 دقيقة/)
-    await book({ client: MONA, time: '13:00' })
-    await expect(book({ serviceId: 'long', time: '12:00' })).rejects.toThrow(/منى/)
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 30, '11:00': 30 })
+    await book({ client: MONA, time: '11:00' })
+    await expect(book({ client: MONA, time: '11:00' })).rejects.toThrow(/كاملة/)
+    await expect(book({ serviceId: 'long' })).rejects.toThrow(/11:00.*منى/)
     await expect(book({ serviceId: 'long', time: '20:00' })).rejects.toThrow(/قفل العيادة/)
     await setReservationStatus({ id, to: 'cancelled' })
-    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '13:00': 30 })
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '11:00': 30 })
   })
 
   it('marks an arrival on the day only, once, and forgets it when the booking moves', async () => {
@@ -132,8 +141,9 @@ describe('the website', () => {
   it('books a long session over two hours, and not over somebody else', async () => {
     await login(null)
     await ask({ serviceId: 'long' })
-    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60, '11:00': 60 })
-    await expect(ask({ time: '11:00' })).rejects.toThrow(/اتحجز/)
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 30, '11:00': 30 })
+    await ask({ time: '10:00' })
+    await expect(ask({ time: '10:00' })).rejects.toThrow(/اتحجز/)
     await expect(ask({ serviceId: 'long', time: '09:00' })).rejects.toThrow(/اتحجز/)
     await ask({ serviceId: 'long', time: '19:00' })
     await expect(ask({ serviceId: 'long', time: '20:00' })).rejects.toThrow()
@@ -142,6 +152,7 @@ describe('the website', () => {
   it("can't overfill an hour, book the past, or a day off", async () => {
     await login(null)
     await ask({ serviceId: 'hour' })
+    await ask()
     await expect(ask()).rejects.toThrow(/اتحجز/)
     await expect(ask({ date: inDays(-1) })).rejects.toThrow(/النهاردة أو بعده/)
     await seed('settings/public', { booking_enabled: true, closed_dates: [inDays(5)], closed_weekdays: [] })
@@ -150,11 +161,12 @@ describe('the website', () => {
     await expect(ask({ date: inDays(6) })).rejects.toThrow(/واقف/)
   })
 
-  it('and the desk racing for one hour leave a single winner', async () => {
+  it('and the desk racing for one hour leave two winners', async () => {
     await login('desk')
     const all = await Promise.allSettled([
-      ask({ serviceId: 'hour' }), book({ serviceId: 'hour' }), ask({ serviceId: 'hour' }),
+      ask({ serviceId: 'hour' }), book({ serviceId: 'hour' }), ask({ serviceId: 'hour' }), book({ serviceId: 'hour' }),
     ])
-    expect(all.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    expect(all.filter(r => r.status === 'fulfilled')).toHaveLength(2)
+    expect((await peek(`availability/${DAY}`))?.used).toEqual({ '10:00': 60 })
   })
 })

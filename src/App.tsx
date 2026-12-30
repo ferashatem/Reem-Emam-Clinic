@@ -4,7 +4,7 @@ import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from './context/AuthContext'
 import { LangProvider } from './context/LangContext'
 import ErrorBoundary from './components/layout/ErrorBoundary'
-import ProtectedRoute from './components/layout/ProtectedRoute'
+import ProtectedRoute, { DeskScreen } from './components/layout/ProtectedRoute'
 
 // The landing page is what a visitor asks for by name, so it ships in the
 // first download. Everything else — the whole dashboard, MUI, the admin
@@ -156,10 +156,10 @@ export default function App() {
                 <Route path="patients/:clientId" element={<PatientFile />} />
                 {/* She takes money from the close-session sheet on «يوم العيادة»,
                     so there is no payments screen here. */}
-                <Route path="packages" element={<Packages />} />
-                <Route path="follow-ups" element={<FollowUps />} />
-                <Route path="cash" element={<CashDrawer />} />
-                <Route path="inventory" element={<Inventory />} />
+                <Route path="packages" element={<DeskScreen name="packages"><Packages /></DeskScreen>} />
+                <Route path="follow-ups" element={<DeskScreen name="follow-ups"><FollowUps /></DeskScreen>} />
+                <Route path="cash" element={<DeskScreen name="cash"><CashDrawer /></DeskScreen>} />
+                <Route path="inventory" element={<DeskScreen name="inventory"><Inventory /></DeskScreen>} />
                 <Route path="*" element={<Navigate to="/staff/clinic-day" replace />} />
               </Route>
 
